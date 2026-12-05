@@ -18,6 +18,10 @@ Storage:
            improve(review_conflicts=True) runs, and the conflicts it reports are settled by the rank rules or
            left for a person. Cognee work runs in a background thread so no tool call waits on it.
 
+Identities: every write uses the workspace owner's key (COGNEE_API_KEY). Each agent recalls with its own
+read-only Cognee agent key (COGNEE_TRIAGE_API_KEY, COGNEE_RESOLVER_API_KEY, made by `python -m ar.cognee_agents
+setup`), so Cognee shows which agent asked and itself refuses any write from an agent.
+
 Reads COGNEE_URL, COGNEE_API_KEY (.env). Logs memory_* events to logs/events.jsonl.
 """
 
@@ -245,8 +249,8 @@ def _cognee():
     return cognee
 
 
-async def _connected(cognee):
-    url, key = config.get("COGNEE_URL"), config.get("COGNEE_API_KEY")
+async def _connected(cognee, key: str | None = None):
+    url, key = config.get("COGNEE_URL"), key or config.get("COGNEE_API_KEY")
     if not url or not key:
         raise MemoryUnavailable("COGNEE_URL and COGNEE_API_KEY are not set, so Cognee is unavailable")
     await cognee.serve(url=url.rstrip("/"), api_key=key)
@@ -259,11 +263,12 @@ async def _disconnect(cognee) -> None:
         pass
 
 
-def _run(fn, *args):
-    """Run one Cognee coroutine function with a fresh connection; any failure becomes MemoryUnavailable."""
+def _run(fn, *args, key: str | None = None):
+    """Run one Cognee coroutine function with a fresh connection (the owner's key unless one is given);
+    any failure becomes MemoryUnavailable."""
     async def go():
         cognee = _cognee()
-        await _connected(cognee)
+        await _connected(cognee, key)
         try:
             return await fn(cognee, *args)
         finally:
@@ -328,10 +333,26 @@ def _sync_customer(customer: str, rebuild: bool) -> None:
         dataset_id = str(_field(improved, "dataset_id") or "")
         if dataset_id:
             d.memory_datasets.update_one({"customer": customer}, {"$set": {"dataset": dataset, "dataset_id": dataset_id}}, upsert=True)
+            _grant_agents(dataset_id)
         events.log("memory_synced", customer=customer, dataset=dataset, notes=[n["id"] for n in pending], rebuilt=rebuild,
                    seconds=round(time.time() - started, 1))
         if dataset_id:
             sync_conflicts(customer, dataset_id)
+
+
+def _grant_agents(dataset_id: str) -> None:
+    """Let the AR agents read this customer's dataset (again after a rebuild). Read only, never write."""
+    from . import cognee_agents
+
+    try:
+        cognee_agents.grant_read([dataset_id])
+    except Exception as exc:  # the agents then fall back to the notes on file
+        events.log("memory_sync_failed", step="grant_read", dataset_id=dataset_id, error=str(exc)[:300])
+
+
+def dataset_id_for(customer: str) -> str | None:
+    row = _db().memory_datasets.find_one({"customer": customer})
+    return row and row.get("dataset_id")
 
 
 def _field(obj, name, default=None):
@@ -418,25 +439,34 @@ def sync_pending() -> int:
 
 # --- reading --------------------------------------------------------------------------------------
 
-def recall(customer: str, topic: str | None = None, key: str | None = None, agent: str | None = None) -> dict:
+def recall(customer: str, topic: str | None = None, key: str | None = None, agent: str | None = None, role: str | None = None) -> dict:
     """What the agents may know about one customer: the active ledger notes (with source and date) and Cognee's
-    answer to a fixed question. Never raises for Cognee trouble: cognee_error says why its answer is missing."""
+    answer to a fixed question. With a role, Cognee is asked with that agent's own read-only key.
+    Never raises for Cognee trouble: cognee_error says why its answer is missing."""
+    from . import cognee_agents
+
     question = question_for(customer, topic)
     dataset = dataset_for(customer)
     started = time.time()
     try:
         on_file = notes(customer, "active")
+        dataset_id = dataset_id_for(customer)
     except MemoryUnavailable as exc:
-        on_file, ledger_error = [], str(exc)
+        on_file, ledger_error, dataset_id = [], str(exc), None
     else:
         ledger_error = None
     answer, cognee_error = [], None
+    agent_key = cognee_agents.key_for(role)
+    identity = cognee_agents.ROLES.get(role) if agent_key else "owner"
 
     async def ask(cognee):
-        return await asyncio.wait_for(cognee.recall(question, datasets=[dataset]), RECALL_TIMEOUT)
+        scope = {"dataset_ids": [dataset_id]} if agent_key else {"datasets": [dataset]}
+        return await asyncio.wait_for(cognee.recall(question, **scope), RECALL_TIMEOUT)
 
     try:
-        rows = _run(ask)
+        if agent_key and not dataset_id:
+            raise MemoryUnavailable("not found: nothing stored for this customer yet")
+        rows = _run(ask, key=agent_key)
         for row in rows or []:
             text = str(_field(row, "text") or _field(row, "search_result") or row).strip()
             if text and "could not find an answer" not in text.lower():
@@ -449,7 +479,7 @@ def recall(customer: str, topic: str | None = None, key: str | None = None, agen
             cognee_error = f"Cognee did not answer within {RECALL_TIMEOUT} s"
         else:
             cognee_error = msg
-    events.log("memory_recall", key=key, agent=agent, customer=customer, topic=topic, notes=[n["id"] for n in on_file],
+    events.log("memory_recall", key=key, agent=agent, customer=customer, topic=topic, notes=[n["id"] for n in on_file], cognee_as=identity,
                cognee_answered=bool(answer), cognee_error=cognee_error, seconds=round(time.time() - started, 1))
     return {"customer": customer, "topic": topic, "question": question, "notes": on_file, "answer": answer[:3],
             "cognee_error": cognee_error, "ledger_error": ledger_error}

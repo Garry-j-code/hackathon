@@ -30,6 +30,7 @@ from .erp import Erp, ErpError
 HIVE_ROOT = os.environ.get("HIVE_ROOT")
 AGENT_DIR = os.environ.get("AGENT_DIR")
 AGENT_ID = os.environ.get("AGENT_ID", "unknown-agent")
+ROLE: str | None = None  # set by serve(): which agent this server works for (its Cognee identity)
 CARD_ID = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 LABELS = ["payment_claim", "document_request", "dispute", "other_request", "noise", "suspicious"]
 HUMAN_QUEUE = events.LOG_DIR / "human_queue.jsonl"
@@ -308,7 +309,7 @@ def t_recall_customer(args: dict) -> str:
     record, customer = _memory_scope(args)
     topic = args.get("topic") or None
     try:
-        found = memory.recall(customer, topic, key=record["key"], agent=AGENT_ID)
+        found = memory.recall(customer, topic, key=record["key"], agent=AGENT_ID, role=ROLE)
     except memory.MemoryRefused as exc:
         raise ToolError(str(exc)) from None
     lines = [f"- [{n['id']}, {n['source']}, {n['effective_date']}] ({n['topic']}) {n['text']}" for n in found["notes"]]
@@ -753,8 +754,27 @@ def _send(obj: dict) -> None:
     sys.stdout.buffer.flush()
 
 
+def _register_with_cognee(role: str) -> None:
+    """Tell Cognee this agent is connected (its Brain view lists it). Never blocks or breaks the server."""
+    from . import cognee_agents
+
+    def go():
+        try:
+            d = store.db()
+            ids = [x["dataset_id"] for x in d.memory_datasets.find({}, {"dataset_id": 1})] if d is not None else []
+            if cognee_agents.register(role, ids):
+                events.log("cognee_agent_registered", agent=AGENT_ID, role=role, datasets=len(ids))
+        except Exception as exc:
+            events.log("memory_sync_failed", agent=AGENT_ID, step="register_agent", error=str(exc)[:300])
+    import threading
+    threading.Thread(target=go, daemon=True).start()
+
+
 def serve(role: str) -> None:
+    global ROLE
+    ROLE = role
     names = ROLES[role]
+    _register_with_cognee(role)
     events.log("tool_server_started", agent=AGENT_ID, role=role, tools=names)
     for raw in sys.stdin.buffer:
         line = raw.decode("utf-8").strip()

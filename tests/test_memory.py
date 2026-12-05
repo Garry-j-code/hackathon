@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ar import events, human, mailbox, memory, mcp_server, store
+from ar import cognee_agents, events, human, mailbox, memory, mcp_server, store
 
 
 class FakeCollection:
@@ -75,9 +75,10 @@ class FakeCognee:
         self.fail_with = None
         self.conflicts = []
         self.resolved = []
+        self.keys = []
 
     async def serve(self, url, api_key):
-        pass
+        self.keys.append(api_key)
 
     async def disconnect(self):
         pass
@@ -99,9 +100,9 @@ class FakeCognee:
         self._note("improve", dataset=dataset, review_conflicts=review_conflicts)
         return {"dataset_id": "id-" + dataset}
 
-    async def recall(self, question, datasets):
-        self._note("recall", question, datasets=datasets)
-        rows = self.store.get(datasets[0])
+    async def recall(self, question, datasets=None, dataset_ids=None):
+        self._note("recall", question, datasets=datasets, dataset_ids=dataset_ids)
+        rows = self.store.get(datasets[0] if datasets else dataset_ids[0].removeprefix("id-"))
         if not rows:
             raise RuntimeError("Remote recall failed (404): No searchable memory in dataset")
         return [{"text": " | ".join(rows)}]
@@ -152,7 +153,10 @@ class MemoryTestBase(unittest.TestCase):
             mock.patch.object(memory, "BACKGROUND", False),
             mock.patch.object(mcp_server, "_erp", FakeErp()),
             mock.patch.object(mailbox, "load", side_effect=lambda k: EMAILS.get(k)),
+            mock.patch.object(cognee_agents, "grant_read", side_effect=lambda ids: self.granted.extend(ids)),
+            mock.patch.dict(os.environ, {"COGNEE_TRIAGE_API_KEY": "", "COGNEE_RESOLVER_API_KEY": ""}),
         ]
+        self.granted = []
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -236,6 +240,17 @@ class Recall(MemoryTestBase):
         self.fake.fail_with = None
         self.assertEqual(memory.sync_pending(), 1)
         self.assertEqual(self.note(n["id"])["cognee"], "synced")
+
+    def test_each_agent_recalls_with_its_own_read_only_key_and_writes_use_the_owners(self):
+        memory.record("Summit Chemical", "payment_habit", "usually pays within a week of a reminder", "person")
+        self.assertEqual(self.granted, ["id-ar_summit_chemical"])  # agents may read the new dataset
+        with mock.patch.dict(os.environ, {"COGNEE_RESOLVER_API_KEY": "resolver-key"}):
+            found = memory.recall("Summit Chemical", role="resolver")
+        self.assertTrue(found["answer"])
+        self.assertEqual(set(self.fake.keys[:-1]), {"k"})  # writes and conflict review as the owner
+        self.assertEqual(self.fake.keys[-1], "resolver-key")  # the recall as the resolver
+        call = [c for c in self.fake.calls if c[0] == "recall"][-1]
+        self.assertEqual(call[2]["dataset_ids"], ["id-ar_summit_chemical"])
 
     def test_a_customer_with_nothing_stored_is_just_empty(self):
         found = memory.recall("Atlas Packaging")
