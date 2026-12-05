@@ -24,6 +24,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
+from pathlib import Path
 
 from . import config, events
 
@@ -130,6 +131,65 @@ def parse(raw: bytes) -> dict:
     }
 
 
+# --- inbound attachments ----------------------------------------------------------------------------
+# Kept so agents can read them (read_attachment) and a person or the resolver can file them in ERPNext.
+# Only document and image types are kept, never opened or run here; everything else is listed but dropped.
+
+ATTACHMENT_TYPES = {".pdf": "application/pdf", ".csv": "text/csv", ".txt": "text/plain",
+                    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+MAX_INBOUND_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_ATTACHMENTS = 5
+
+
+def safe_file_name(name: str) -> str:
+    stem = re.sub(r"[^\w.-]+", "_", (name or "").strip()).strip("._")[:80]
+    return stem or "attachment"
+
+
+def attachment_parts(raw: bytes) -> list[tuple[str, bytes]]:
+    """(original file name, bytes) of each file attached to a raw message."""
+    msg = email.message_from_bytes(raw)
+    return [(_decode(p.get_filename()), p.get_payload(decode=True) or b"") for p in msg.walk()
+            if p.get_content_maintype() != "multipart" and p.get_filename()]
+
+
+def store_attachments(record: dict, parts: list[tuple[str, bytes]]) -> None:
+    """Save the allowed attachments of a saved email under data/mailbox/attachments/<key>/ and list them
+    on the record as attachment_files: [{name, file, type, size}] (or {name, skipped: reason})."""
+    files, folder = [], MAILBOX / "attachments" / record["key"]
+    for name, data in parts:
+        ext = Path(name or "").suffix.lower()
+        if len(files) >= MAX_ATTACHMENTS:
+            files.append({"name": name, "skipped": f"more than {MAX_ATTACHMENTS} attachments"})
+        elif ext not in ATTACHMENT_TYPES:
+            files.append({"name": name, "skipped": f"type {ext or 'unknown'} is not kept"})
+        elif len(data) > MAX_INBOUND_ATTACHMENT_BYTES:
+            files.append({"name": name, "skipped": "over 10 MB"})
+        else:
+            stored = safe_file_name(name)
+            if not stored.lower().endswith(ext):
+                stored += ext
+            while any(f.get("file") == stored for f in files):
+                stored = "x" + stored
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / stored).write_bytes(data)
+            files.append({"name": name, "file": stored, "type": ATTACHMENT_TYPES[ext], "size": len(data)})
+    record["attachment_files"] = files
+
+
+def attachment(key: str, name: str) -> tuple[dict, bytes]:
+    """The stored attachment of a saved email, by its original or stored name."""
+    record = load(key)
+    if record is None:
+        raise MailError(f"no saved email {key!r}")
+    for f in record.get("attachment_files") or []:
+        if name in (f.get("name"), f.get("file")):
+            if f.get("skipped"):
+                raise MailError(f"{name} was not kept: {f['skipped']}")
+            return f, (MAILBOX / "attachments" / record["key"] / f["file"]).read_bytes()
+    raise MailError(f"{key} has no attachment {name!r}; it has {[f.get('name') for f in record.get('attachment_files') or []]}")
+
+
 # --- inbound: the one IMAP connection ---------------------------------------------------------------
 
 def _imap() -> imaplib.IMAP4_SSL:
@@ -222,6 +282,7 @@ def poll_once(box: imaplib.IMAP4_SSL) -> int:
         _, parts = box.fetch(num, "(BODY.PEEK[])")
         record = parse(parts[0][1])
         record["key"] = _next_key()
+        store_attachments(record, attachment_parts(parts[0][1]))
         _save(record)
         _try_wake(record)
         box.store(num, "+FLAGS", "\\Seen")

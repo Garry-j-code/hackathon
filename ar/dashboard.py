@@ -24,7 +24,7 @@ from .erp import Erp, ErpError
 
 HOST, PORT = "127.0.0.1", int(config.get("AR_DASHBOARD_PORT", "8765"))
 PAGE = Path(__file__).with_name("dashboard.html")
-ACTIONS = {"send_email": "Send email", "send_document": "Send document", "apply_payment": "Apply payment", "update_invoice": "Update invoice",
+ACTIONS = {"send_email": "Send email", "send_document": "Send document", "file_attachment": "File attachment", "apply_payment": "Apply payment", "update_invoice": "Update invoice",
            "route_email": "Route email", "change_bank_details": "Change bank details"}
 DOCUMENT_TITLES = {"w9": "W-9", "insurance_certificate": "insurance certificate", "invoice_copy": "invoice copy"}
 
@@ -68,6 +68,8 @@ def step(e: dict) -> dict | None:
         elif a.get("type") == "send_document":
             what += f" {DOCUMENT_TITLES.get(a.get('document'), a.get('document'))}" + (f" of {a['invoice']}" if a.get("invoice") else "") + f" to {a.get('to')}"
             s["body"] = a.get("body") or ""
+        elif a.get("type") == "file_attachment":
+            what += f" {a.get('name')} on {a.get('invoice')}"
         elif a.get("type") == "route_email":
             what += f" to {a.get('to_agent')}"
         s.update(text=f"Policy check: {what}", verdict=d.get("verdict"), detail="; ".join(d.get("reasons") or []),
@@ -81,6 +83,10 @@ def step(e: dict) -> dict | None:
     elif k == "mail_sent":
         s.update(text=f"Reply sent to {e.get('to')}" + (f" with {e['attachment']} attached" if e.get("attachment") else ""),
                  detail=e.get("subject") or "", tone="good")
+    elif k == "attachment_read":
+        s.update(text=f"Read attachment {e.get('name')}", detail=f"{e.get('type')}, {e.get('chars')} characters of text")
+    elif k == "attachment_filed":
+        s.update(text=f"Filed {e.get('name')} on {e.get('invoice')} in ERPNext", tone="good")
     elif k == "escalated":
         s.update(text=f"Escalated to a person ({e.get('item')})", detail=e.get("summary") or "", tone="warn")
     elif k == "card_closed":

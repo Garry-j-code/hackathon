@@ -118,7 +118,8 @@ def _carry_out(action: dict, facts: dict) -> str:
     if kind == "apply_payment":
         customer = next(iter({v["customer"] for v in facts["invoices"].values()}))
         pe = closure.post_payment(s.erp(), facts["bank_txn"], customer, action["allocations"])
-        return f"posted {pe}; " + _notify_payment_applied(action, pe, facts)
+        filed = s.file_email_attachments(_email_key_for(action), [a["invoice"] for a in action["allocations"]], agent="dashboard")
+        return f"posted {pe}; " + _notify_payment_applied(action, pe, facts) + (f"; remittance {filed}" if filed else "")
     if kind == "send_email":
         sent = mailbox.send_email(action["to"], action["subject"], action["body"], action.get("reply_to_key"))
         return f"sent to {sent['to']}"
