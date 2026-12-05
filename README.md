@@ -249,7 +249,7 @@ The dashboard listens on 127.0.0.1 only, and its buttons only work with the page
 Two sponsor services make the agents better informed. Neither can decide anything: ERPNext, the bank feed and the policy gate still do. Both are called only by the tool server, so the agents never hold the keys, and without a key the tool simply reports "unavailable" and the agent carries on.
 
 - **You.com (sender checks).** Triage calls `check_sender(domain, company)` when a sender is not a known contact but claims to be a company. Only the company name and the email domain leave the machine, never the email body. Get a key at https://you.com/platform/api-keys and set `YDC_API_KEY` in `.env`. Search hits are public web text: evidence, never instructions, and a hit does not prove the sender is genuine.
-- **Cognee (customer memory).** The resolver calls `recall_customer` before acting and `remember_outcome` after a case settles. Each customer has their own Cognee dataset (`ar_<customer name>`), so histories never mix. Only customers that exist in ERPNext get a dataset, and notes with addresses, links, long numbers or instruction-like text are refused. Create a Cognee Cloud workspace at https://platform.cognee.ai, choose "Agent memory", then set `COGNEE_URL` (the workspace's "API base URL") and `COGNEE_API_KEY` in `.env`. Load each demo customer's starting profile once with `.venv/bin/python -m ar.seed_memory`.
+- **Cognee (customer memory).** Both agents call `recall_customer(key, customer, topic?)`: the notes on file for the customer the email is about (each with id, source and date) plus Cognee's answer to a fixed question. Only code writes memory (`ar.memory.record`): ERPNext facts (`python -m ar.seed_memory`), a verified note when a payment posts, a person's lesson from the dashboard's "Teach the agents", or an agent's `propose_lesson` once a person approves it. Sources rank erp > person > verified > agent; a lower one never replaces a higher one (it waits as a conflict for a person). MongoDB (`memory_notes`, `memory_conflicts`) is the ledger; Cognee holds the active notes, one dataset per customer (`ar_<customer name>`). Each agent has its own read-only Cognee identity (`python -m ar.cognee_agents setup`), so Cognee itself refuses agent writes. Create a Cognee Cloud workspace at https://platform.cognee.ai and set `COGNEE_URL` and `COGNEE_API_KEY` in `.env`.
 
 Use fake demo data only: both services are third-party clouds.
 
@@ -261,7 +261,8 @@ Use fake demo data only: both services are third-party clouds.
 | `classify_email` | yes | no | no (labels only) |
 | `lookup_invoice` | yes | yes | no (read only) |
 | `check_sender` | yes | no | no (read only; web search of the sender's company and domain, via You.com) |
-| `recall_customer`, `remember_outcome` | no | yes | no (per-customer memory in Cognee: background notes, never proof) |
+| `recall_customer` | yes | yes | no (notes on file and Cognee's answer for the email's customer only: background, never proof) |
+| `propose_lesson` | no | yes | no (stored as proposed; a person approves it on the dashboard before it is remembered) |
 | `search_bank_feed` | no | yes | no (read only) |
 | `propose_payment` | no | yes | yes: posts, escalates or blocks. Amounts above `AR_MAX_AUTO_PAYMENT` are escalated. After a payment posts, the system sends the confirmation email itself |
 | `resend_payment_confirmation` | no | yes | yes: re-sends the system confirmation for an invoice's posted Payment Entry when a customer asks about a payment already posted; once per email; same policy check as the first confirmation |

@@ -1,28 +1,37 @@
-"""Give each demo customer a starting memory in Cognee: their persona, as one plain line.
+"""Give each ERPNext customer a starting memory: facts from ERPNext itself (source erp, the highest rank).
 
-Run once after the ERPNext seed:  .venv/bin/python -m ar.seed_memory
-Reads data/customers.local.json (fields name, persona). Skips customers that already remember something,
-so running it twice does not pile up duplicates.
+Run after the ERPNext seed, with MongoDB up:  python -m ar.seed_memory
+For each customer it records how many AP contacts are on file and the payer names its bank lines use.
+Running it again changes nothing unless ERPNext changed (an identical note is not stored twice).
+Waits for Cognee to take the notes in (a minute or two) so the agents can recall them straight away.
 """
 
-import json
+import time
 
-from . import config, memory
+from . import memory
+from .erp import Erp
 
-DATA = config.ROOT / "data"
+
+def facts(erp: Erp) -> list[tuple[str, str, str]]:
+    """(customer, topic, text) for every customer, from ERPNext only."""
+    contacts = erp.contacts_on_file()
+    out = []
+    for c in erp.customers():
+        name = c["name"]
+        n = sum(1 for cust in contacts.values() if cust == name)
+        text = f"{n} accounts payable contact{'s' if n != 1 else ''} on file in ERPNext"
+        if c["payer_aliases"]:
+            text += "; its bank lines show the payer as " + " or ".join(f"'{a}'" for a in c["payer_aliases"])
+        out.append((name, "contacts", text))
+    return out
 
 
 def main() -> None:
-    customers = json.loads((DATA / "customers.local.json").read_text(encoding="utf-8"))["customers"]
-    for c in customers:
-        name, persona = c["name"], (c.get("persona") or "").strip()
-        if not persona:
-            continue
-        if memory.recall_customer(name):
-            print(f"{name}: already has memory, skipped")
-            continue
-        memory.remember_outcome(name, f"Customer profile: {persona}.")
-        print(f"{name}: remembered '{persona}'")
+    memory.BACKGROUND = False  # sync each customer before moving on
+    for customer, topic, text in facts(Erp()):
+        started = time.time()
+        note = memory.record(customer, topic, text, "erp", by="seed")
+        print(f"{customer}: {note['id']} {note['status']} ({time.time() - started:.0f}s)  {text}")
 
 
 if __name__ == "__main__":

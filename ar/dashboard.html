@@ -82,6 +82,24 @@
   .pill.handled { color: var(--good); background: var(--good-bg); }
   .err { color: var(--bad); }
   aside { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  :root { --mem: #6b4fa0; --mem-bg: #efeaf7; }
+  @media (prefers-color-scheme: dark) { :root { --mem: #b9a3e3; --mem-bg: #2a2338; } }
+  ol.steps li.memory::before { background: var(--mem); }
+  .src { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.04em; margin-right: 4px; }
+  .src.erp { color: var(--info); background: var(--info-bg); } .src.person { color: var(--good); background: var(--good-bg); }
+  .src.verified { color: var(--mem); background: var(--mem-bg); } .src.agent { color: var(--warn); background: var(--warn-bg); }
+  .note-row { font-size: 12.5px; padding: 4px 0; border-top: 1px solid var(--line); }
+  .note-row.superseded, .note-row.held { opacity: 0.55; }
+  .topic { color: var(--muted); font-size: 11px; }
+  .cust { margin-top: 8px; } .cust > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+  .mtiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+  .mtiles div { background: var(--mem-bg); border-radius: 8px; padding: 6px 8px; font-size: 11px; color: var(--muted); }
+  .mtiles b { display: block; font-size: 18px; color: var(--mem); }
+  .vs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .vs > div { background: var(--bg); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+  details.teach { margin-top: 6px; font-size: 12.5px; } details.teach summary { cursor: pointer; color: var(--mem); font-weight: 600; }
+  details.teach .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  select.keep, input.keep { font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); flex: 1 1 120px; min-width: 0; }
 </style>
 </head>
 <body>
@@ -95,6 +113,7 @@
   <section><h2>Customer emails</h2><div id="mails"></div></section>
   <aside>
     <section><h2>Waiting for a person</h2><div id="queue"></div></section>
+    <section><h2>Memory (Cognee)</h2><div id="memory"></div></section>
     <section><h2>Open invoices in ERPNext</h2><div id="invoices"></div></section>
   </aside>
 </main>
@@ -162,8 +181,24 @@ function describe(a) {
   return a.key ? `About ${a.key}` : "";
 }
 
+let mem = { customers: [], topics: [] };
+const teachDrafts = {};     // {customer, topic, text, open} per queue item
+const typing = () => ["note", "keep"].some((c) => document.activeElement?.classList.contains(c));
+
+function teachForm(id) {
+  const t = teachDrafts[id] || {};
+  const opt = (v, cur, label) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label || v)}</option>`;
+  return `<details class="teach" data-id="${esc(id)}" ${t.open ? "open" : ""}><summary>Teach the agents</summary>
+    <div class="row">
+      <select class="keep" data-f="customer" data-id="${esc(id)}">${opt("", t.customer, "customer…")}${mem.customers.map((c) => opt(c.name, t.customer)).join("")}</select>
+      <select class="keep" data-f="topic" data-id="${esc(id)}">${opt("", t.topic, "topic…")}${mem.topics.map((x) => opt(x, t.topic, x.replace(/_/g, " "))).join("")}</select>
+    </div>
+    <div class="row"><input class="keep" data-f="text" data-id="${esc(id)}" placeholder="One line the agents should know next time" value="${esc(t.text || "")}"></div>
+  </details>`;
+}
+
 function renderQueue(items) {
-  if (busy || document.activeElement?.classList.contains("note")) return;  // don't redraw under the person's hands
+  if (busy || typing()) return;  // don't redraw under the person's hands
   const waiting = items.filter((q) => q.status === "open");
   const decided = items.filter((q) => q.status !== "open").slice(0, 8);
   const rows = waiting.map((q) => {
@@ -179,14 +214,19 @@ function renderQueue(items) {
         <button class="approve" data-id="${esc(q.id)}" data-verdict="approve">${act ? "Approve & carry out" : "Mark handled"}</button>
         <button class="reject" data-id="${esc(q.id)}" data-verdict="reject">${act ? "Reject" : "Dismiss"}</button>
       </div>
+      ${teachForm(q.id)}
       <div class="msg" id="msg-${esc(q.id)}"></div>
     </div>`;
   }).join("");
   const past = decided.length ? `<details class="past"><summary>Recently decided (${decided.length})</summary>${decided.map((q) => `
-    <div class="decided"><span class="key">${esc(q.id)}</span> ${esc(q.status)}: ${esc(q.outcome || "")}${q.note ? ` · “${esc(q.note)}”` : ""}</div>`).join("")}</details>` : "";
+    <div class="decided"><span class="key">${esc(q.id)}</span> ${esc(q.status)}: ${esc(q.outcome || "")}${q.note ? ` · “${esc(q.note)}”` : ""}${q.learned?.note ? ` · taught ${esc(q.learned.note)}` : ""}${q.learned?.error ? ` · lesson not saved: ${esc(q.learned.error)}` : ""}</div>`).join("")}</details>` : "";
   $("queue").innerHTML = (rows || `<p class="empty">Nothing waiting.</p>`) + past;
   document.querySelectorAll("#queue input.note").forEach((i) => i.addEventListener("input", () => { drafts[i.dataset.id] = i.value; }));
   document.querySelectorAll("#queue button[data-verdict]").forEach((b) => b.addEventListener("click", () => decide(b.dataset.id, b.dataset.verdict)));
+  document.querySelectorAll("#queue .keep").forEach((i) => i.addEventListener(i.tagName === "SELECT" ? "change" : "input", () => {
+    (teachDrafts[i.dataset.id] ||= {})[i.dataset.f] = i.value;
+  }));
+  document.querySelectorAll("#queue details.teach").forEach((d) => d.addEventListener("toggle", () => { (teachDrafts[d.dataset.id] ||= {}).open = d.open; }));
 }
 
 async function decide(id, verdict) {
@@ -197,17 +237,76 @@ async function decide(id, verdict) {
   try {
     const r = await fetch("/api/decide", {
       method: "POST", headers: { "Content-Type": "application/json", "X-AR-Dashboard": "1" },
-      body: JSON.stringify({ id, verdict, note: drafts[id] || "" }),
+      body: JSON.stringify({ id, verdict, note: drafts[id] || "",
+                             teach: teachDrafts[id]?.text ? { customer: teachDrafts[id].customer, topic: teachDrafts[id].topic, text: teachDrafts[id].text } : null }),
     });
     const out = await r.json();
     if (!out.ok) throw new Error(out.error);
-    delete drafts[id];
+    delete drafts[id]; delete teachDrafts[id];
     busy = null;
     refresh();
   } catch (e) {
     msg.className = "msg err"; msg.textContent = e.message;
     document.querySelectorAll(`#queue button[data-id="${CSS.escape(id)}"]`).forEach((b) => (b.disabled = false));
     busy = null;
+  }
+}
+
+const memOpen = new Set();
+function noteRow(n) {
+  return `<div class="note-row ${esc(n.status)}"><span class="src ${esc(n.source)}">${esc(n.source)}</span><span class="key">${esc(n.id)}</span>
+    <span class="topic">${esc(n.topic.replace(/_/g, " "))} · ${esc(n.effective_date)}${n.status !== "active" ? " · " + esc(n.status) : ""}${n.cognee && n.cognee !== "synced" && n.status === "active" ? " · " + esc(n.cognee) : ""}</span>
+    <div>${esc(n.text)}</div></div>`;
+}
+
+function renderMemory(m) {
+  if (busy || typing()) return;
+  if (m.error) { $("memory").innerHTML = `<p class="err">${esc(m.error)}</p>`; return; }
+  mem = m;
+  const t = m.tiles;
+  const lessons = m.lessons.map((n) => `<div class="q"><div class="head"><span class="src agent">lesson</span><span class="key">${esc(n.id)}</span>
+      <span class="t" style="margin-left:auto">${esc(n.case_key || "")}</span></div>
+      <div class="what">${esc(n.customer)} · ${esc(n.topic.replace(/_/g, " "))}</div>
+      <div class="actions"><input class="keep" id="lesson-${esc(n.id)}" value="${esc(n.text)}">
+        <button class="approve" data-mem="lesson" data-id="${esc(n.id)}" data-lesson="approve">Approve</button>
+        <button class="reject" data-mem="lesson" data-id="${esc(n.id)}" data-lesson="reject">Reject</button></div>
+      <div class="msg" id="mmsg-${esc(n.id)}"></div></div>`).join("");
+  const side = (n) => n ? `<span class="src ${esc(n.source)}">${esc(n.source)}</span><span class="key">${esc(n.id)}</span> ${esc(n.effective_date)}<div>${esc(n.text)}</div>${n.case_key ? `<div class="topic">from ${esc(n.case_key)}</div>` : ""}` : "";
+  const openC = m.conflicts.filter((c) => c.status === "open").map((c) => `<div class="q"><div class="head"><span class="pill escalated">conflict</span><span class="key">${esc(c.id)}</span>
+      <span class="t" style="margin-left:auto">${esc(c.customer)}</span></div><div class="reason">${esc(c.reason)}</div>
+      <div class="vs"><div>${side(c.a)}</div><div>${side(c.b)}</div></div>
+      <div class="actions"><input class="keep" id="reason-${esc(c.id)}" placeholder="Why (optional)">
+        <button data-mem="conflict" data-id="${esc(c.id)}" data-keep="${esc(c.note_a)}">Keep ${esc(c.note_a)}</button>
+        ${c.note_b !== c.note_a ? `<button data-mem="conflict" data-id="${esc(c.id)}" data-keep="${esc(c.note_b)}">Keep ${esc(c.note_b)}</button>` : ""}</div>
+      <div class="msg" id="mmsg-${esc(c.id)}"></div></div>`).join("");
+  const settled = m.conflicts.filter((c) => c.status !== "open").slice(0, 6).map((c) =>
+    `<div class="decided"><span class="key">${esc(c.id)}</span> ${esc(c.customer)}: kept ${esc(c.winner)} (${esc(c.reason)}, ${esc(c.decided_by)})</div>`).join("");
+  const custs = m.customers.map((c) => {
+    const active = c.notes.filter((n) => n.status === "active"), old = c.notes.filter((n) => n.status !== "active");
+    return `<details class="cust" data-c="${esc(c.name)}" ${memOpen.has(c.name) ? "open" : ""}><summary>${esc(c.name)} <span class="topic">${active.length} note${active.length === 1 ? "" : "s"}</span></summary>
+      ${active.map(noteRow).join("")}${old.length ? `<details><summary class="topic">${old.length} replaced or held</summary>${old.map(noteRow).join("")}</details>` : ""}</details>`;
+  }).join("");
+  $("memory").innerHTML = `<div class="mtiles"><div><b>${t.active}</b>notes in memory</div><div><b>${t.learned_today}</b>learned today</div><div><b>${t.conflicts_settled}</b>conflicts settled</div></div>`
+    + (lessons ? `<h2>Lessons to approve</h2>${lessons}` : "") + (openC ? `<h2>Conflicts to settle</h2>${openC}` : "")
+    + (custs ? `<h2>What the agents know</h2>${custs}` : `<p class="empty">Nothing remembered yet.</p>`)
+    + (settled ? `<details class="past"><summary>Settled conflicts</summary>${settled}</details>` : "");
+  document.querySelectorAll("#memory details.cust").forEach((d) => d.addEventListener("toggle", () => { d.open ? memOpen.add(d.dataset.c) : memOpen.delete(d.dataset.c); }));
+  document.querySelectorAll("#memory button[data-mem]").forEach((b) => b.addEventListener("click", () => memDecide(b)));
+}
+
+async function memDecide(b) {
+  const id = b.dataset.id, kind = b.dataset.mem;
+  const req = kind === "lesson" ? { kind, id, verdict: b.dataset.lesson, text: $(`lesson-${id}`)?.value || "" }
+                                : { kind, id, keep: b.dataset.keep, reason: $(`reason-${id}`)?.value || "" };
+  busy = id; b.disabled = true;
+  try {
+    const r = await fetch("/api/memory/decide", { method: "POST", headers: { "Content-Type": "application/json", "X-AR-Dashboard": "1" }, body: JSON.stringify(req) });
+    const out = await r.json();
+    if (!out.ok) throw new Error(out.error);
+    busy = null; refresh();
+  } catch (e) {
+    const msg = $(`mmsg-${id}`); if (msg) { msg.className = "msg err"; msg.textContent = e.message; }
+    b.disabled = false; busy = null;
   }
 }
 
@@ -224,6 +323,7 @@ async function refresh() {
     const r = await fetch("/api/state", { cache: "no-store" });
     const s = await r.json();
     if (s.error) throw new Error(s.error);
+    try { renderMemory(await (await fetch("/api/memory", { cache: "no-store" })).json()); } catch (e) { $("memory").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
     renderTiles(s.scorecard); renderMails(s.timelines); renderQueue(s.queue); renderInvoices(s.invoices, s.erp_error);
     $("dot").className = "dot"; $("live").textContent = `live · updated ${time(s.now)}`;
   } catch (e) {

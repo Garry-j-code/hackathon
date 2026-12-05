@@ -12,11 +12,14 @@ Every decision is saved on the queue item in MongoDB and logged as a human_decis
 An item can be decided once. decide() first claims it (open -> processing, in one atomic MongoDB step), so a
 second click or a second person is refused while it is being carried out. If carrying it out fails, the item goes
 back to open with the error in last_error, so a person can look again.
+
+"Teach the agents": with a decision the person may add a lesson (customer, topic, one line). It is recorded in
+memory as a person note (ar.memory.record), which outranks anything an agent or a single case taught.
 """
 
 from datetime import datetime, timezone
 
-from . import closure, confirmation, events, mailbox, policy, store
+from . import closure, confirmation, events, mailbox, memory, policy, store
 
 EXECUTABLE = {"apply_payment", "send_email", "send_document", "update_invoice", "payment_confirmation"}
 
@@ -103,9 +106,9 @@ def _carry_out(action: dict, facts: dict) -> str:
         pe = closure.post_payment(s.erp(), facts["bank_txn"], customer, action["allocations"])
         # The payment is posted and cannot be undone. From here on a failure must not reopen the item (a second
         # approval would be blocked as a reused bank line and the item could never close): note it in the outcome.
-        done = [f"posted {pe}"]
+        done, key = [f"posted {pe}"], _email_key_for(action)
         try:
-            filed = s.file_email_attachments(_email_key_for(action), [a["invoice"] for a in action["allocations"]], agent="dashboard")
+            filed = s.file_email_attachments(key, [a["invoice"] for a in action["allocations"]], agent="dashboard")
             if filed:
                 done.append(f"remittance {filed}")
         except Exception as exc:
@@ -116,6 +119,9 @@ def _carry_out(action: dict, facts: dict) -> str:
         except Exception as exc:
             events.log("approval_step_failed", step="confirm_and_update_invoices", payment_entry=pe, error=f"{type(exc).__name__}: {exc}")
             done.append(f"payment posted, but the follow-up failed and needs a person: {exc}")
+        learned = s.remember_payment(facts["bank_txn"], action["allocations"], customer, key, "dashboard")  # never raises
+        if learned:
+            done.append(f"memory {learned}")
         return "; ".join(done)
     if kind == "send_email":
         sent = mailbox.send_email(action["to"], action["subject"], action["body"], action.get("reply_to_key"))
@@ -138,10 +144,32 @@ def _carry_out(action: dict, facts: dict) -> str:
     raise DecisionError(f"cannot carry out {kind!r}")
 
 
-def decide(item_id: str, verdict: str, note: str = "", person: str = "dashboard") -> dict:
-    """Record a person's verdict ('approve' or 'reject') on an open queue item. Returns the updated item."""
+def _check_teach(teach: dict | None) -> dict | None:
+    """Validate a lesson before anything is carried out, so a bad lesson never half-applies a decision."""
+    if not teach:
+        return None
+    from . import mcp_server as s
+
+    try:
+        customer = s._known_customer(teach.get("customer"))
+    except s.ToolError as exc:
+        raise DecisionError(str(exc)) from None
+    topic = str(teach.get("topic") or "")
+    if topic not in memory.TOPICS:
+        raise DecisionError(f"topic must be one of {sorted(memory.TOPICS)}")
+    try:
+        text = memory.clean_note(str(teach.get("text") or ""))
+    except memory.MemoryRefused as exc:
+        raise DecisionError(f"lesson not accepted: {exc}") from None
+    return {"customer": customer, "topic": topic, "text": text}
+
+
+def decide(item_id: str, verdict: str, note: str = "", person: str = "dashboard", teach: dict | None = None) -> dict:
+    """Record a person's verdict ('approve' or 'reject') on an open queue item, and optionally teach the agents a
+    lesson (teach = {customer, topic, text}). Returns the updated item."""
     if verdict not in ("approve", "reject"):
         raise DecisionError("verdict must be approve or reject")
+    teach = _check_teach(teach)
     d = store.db()
     if d is None:
         raise DecisionError("MongoDB is not reachable")
@@ -180,8 +208,15 @@ def decide(item_id: str, verdict: str, note: str = "", person: str = "dashboard"
               "note": (note or "").strip()[:1000] or item.get("note", ""), "outcome": outcome}
     if item.get("last_error"):
         update["last_error"] = ""  # an earlier attempt failed; this one did not
+    key = action.get("key") or action.get("reply_to_key") or _email_key_for(action)
+    if teach:
+        try:
+            learned = memory.record(teach["customer"], teach["topic"], teach["text"], "person", case_key=key, by=person, agent="dashboard")
+            update["learned"] = {"note": learned["id"], "status": learned["status"]}
+        except (memory.MemoryRefused, memory.MemoryUnavailable) as exc:
+            update["learned"] = {"error": str(exc)}
     d.human_queue.update_one({"id": item_id, "status": "processing"}, {"$set": update})
-    events.log("human_decision", item=item_id, key=action.get("key") or action.get("reply_to_key") or _email_key_for(action), verdict=verdict,
+    events.log("human_decision", item=item_id, key=key, verdict=verdict,
                status=status, outcome=outcome, note=update["note"], action_type=action.get("type"),
                recheck=recheck.to_dict() if recheck else None)
     return {**item, **update}
