@@ -12,6 +12,67 @@ Gmail inbox ──► mail watcher ──► triage agent ──► resolver age
                                               (ar.mcp_server)                    escalations ──► logs/human_queue.jsonl
 ```
 
+
+## How it works
+
+### From email to outcome
+
+```mermaid
+flowchart TD
+    A["Customer email arrives in the AR desk Gmail"] --> B["Mail watcher saves it and wakes AR Triage"]
+    B --> C["AR Triage reads it, checks the sender and invoices, recalls memory, labels it"]
+    C -->|noise| N["Nothing more: card closed"]
+    C -->|suspicious| H["Escalated to a person, never routed"]
+    C -->|"payment claim, document request, dispute or other request"| D["AR Resolver gathers facts from ERPNext and the bank feed"]
+    D --> E["Resolver proposes ONE action as a tool call"]
+    E --> G{"Policy gate: ar.policy, plain Python"}
+    G -->|allow| X["Code carries it out: post payment, update invoice, send reply or document"]
+    G -->|escalate| Q["Human queue on the dashboard"]
+    G -->|block| R["Refused, with reasons logged"]
+    Q -->|"person approves"| G2{"Policy checked again on fresh facts"}
+    Q -->|"person rejects"| Z["Nothing is done"]
+    G2 -->|"allow or escalate"| X
+    G2 -->|block| R
+    X --> L["Every step is logged and shown on the dashboard"]
+    H --> Q
+```
+
+Agents only propose. The gate decides, and only code writes to ERPNext or sends email. A person's approval can override *escalate*, never *block*.
+
+### When a payment posts
+
+```mermaid
+flowchart TD
+    P["Resolver proposes a payment: bank line plus invoice allocations"] --> G{"Policy gate"}
+    G -->|"amount above AR_MAX_AUTO_PAYMENT, short pay, unknown payer"| Q["Held for a person, who can approve once"]
+    G -->|allow| PE["Payment Entry posted in ERPNext"]
+    Q -->|approved| PE
+    PE --> F["Email attachments filed on the paid invoices"]
+    PE --> M["Verified memory note written by code"]
+    PE --> C["System builds the confirmation email from a template"]
+    C --> G3{"Policy gate: payment_confirmation"}
+    G3 -->|allow| S["Sent as a reply in the customer's thread"]
+    G3 -->|"escalate or block"| Q2["Held for a person, or not sent"]
+```
+
+An agent can never write a payment confirmation itself: the gate blocks that wording. Only the system sends it, from the template, after the payment posts.
+
+### How memory works
+
+```mermaid
+flowchart LR
+    ERP["ERPNext facts, rank 4"] --> W["ar.memory.record: the only writer"]
+    PER["Person lessons from the dashboard, rank 3"] --> W
+    VER["Verified notes after a posted payment, rank 2"] --> W
+    AGT["Agent lessons, rank 1, stored only after a person approves"] --> W
+    W --> LED[("MongoDB ledger: nothing is deleted")]
+    W -->|"lower rank clashes with higher"| CF["Conflict card: a person decides"]
+    LED --> COG[("Cognee: one dataset per customer")]
+    COG -->|"read-only recall, only for the customer the email is about"| AG["Triage and Resolver"]
+```
+
+Memory is background only. The policy gate never reads it.
+
 ## Status
 
 | Piece | State |
