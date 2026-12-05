@@ -16,11 +16,12 @@ Gmail inbox ──► mail watcher ──► triage agent ──► resolver age
 
 | Piece | State |
 | --- | --- |
-| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (203 offline tests) |
+| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (219 offline tests) |
 | ERPNext with demo data | Set up by script |
 | AR Triage and AR Resolver agents in Munder Difflin | Running, locked down to our tools |
 | End-to-end runs with real email | Every case in the plan passed: true and false "already paid" claims, one wire across three invoices, short pay (held for a person, approved, posted, customer told), payment already applied elsewhere, impersonation, prompt injection with a bank-detail change |
-| MongoDB store and live dashboard | Timeline per email, human queue with approve / reject, scorecard, open invoices |
+| MongoDB store and live dashboard | Timeline per email, human queue with approve / reject and "Teach the agents", memory panel, scorecard, open invoices |
+| Customer memory (Cognee) | Notes ranked by source, scoped recall for both agents, read-only agent identities; needs the setup in step 9 |
 
 The `spike/` folder holds an earlier test of whether Munder Difflin can run a locked-down agent safely (it can, with conditions). Its results are in [spike/RUNBOOK.md](spike/RUNBOOK.md).
 
@@ -42,6 +43,10 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 | `ar/human.py` | A person's approve / reject decisions on the human queue. An item can be decided once: a second click is refused while the first is being carried out. |
 | `data/mailbox/attachments/` | Files customers attach (PDF, CSV, text, images up to 10 MB, 5 per email), kept so agents can read them; other types are listed but dropped. Gitignored. |
 | `ar/confirmation.py`, `ar/templates/` | The payment confirmation email. The system builds it from a fixed template (text and HTML) after a payment posts; an agent never writes one. |
+| `ar/memory.py` | Customer memory. The only code that writes notes (`record`): a MongoDB ledger with source ranks, conflict handling, and one Cognee dataset per customer for recall. |
+| `ar/cognee_agents.py` | `python -m ar.cognee_agents setup` gives each agent its own read-only Cognee key. |
+| `ar/seed_memory.py` | `python -m ar.seed_memory` loads each customer's starting notes from ERPNext. |
+| `ar/memory_check.py` | `python -m ar.memory_check` tests which Cognee features work on your workspace, using a throwaway dataset. |
 | `ar/documents.py` | The documents the resolver can send (W-9, insurance certificate, invoice copy), fetched from ERPNext at send time; `seed` uploads the demo copies. |
 | `agents/triage/`, `agents/resolver/` | Each agent's project folder: instructions (`CLAUDE.md`), MCP config (`.mcp.json`), locked-down launch command (`launch-command.txt`) and hire manifest (`hire.json`). |
 | `tests/` | Offline tests for the policy and the tool server (fake ERPNext, no real email). |
@@ -228,7 +233,7 @@ docker run -d --name ar-mongo --restart unless-stopped -p 127.0.0.1:27017:27017 
 
 **e. Start the dashboard:** `python -m ar.dashboard`, then open http://127.0.0.1:8765. It refreshes every 3 seconds:
 
-- **Scorecard:** requests, resolved without a person, waiting for a person, blocked as suspicious, payments posted and money applied, replies sent, median time from email to outcome, policy allow / escalate / block counts.
+- **Top row:** the share of requests agents resolved without a person, the policy gate split (allowed, sent to a person, blocked), and cash applied with payments posted and the median time from email to outcome. Below it, tiles for requests, resolved, waiting for a person, blocked as suspicious, replies sent and median time. The page is light only.
 - **Customer emails:** one card per email, newest first. Open one to see every step: triage's label, the hand-off, each policy check with its verdict and reasons, the ERPNext posting, the reply text, and any person's decision.
 - **Waiting for a person:** the human queue, with a note box and two buttons per item:
 
@@ -240,7 +245,8 @@ docker run -d --name ar-mongo --restart unless-stopped -p 127.0.0.1:27017:27017 
   Each item can be approved or rejected only once. If carrying it out fails, the item goes back to open with the error shown, so you can look again.
 
   The note is internal and is never sent to the customer. Every decision is saved with who, when, the note and the outcome, and shows on the email's card.
-- **Open invoices in ERPNext**, with their blockers.
+- **Memory:** notes per customer with their source (erp, person, verified, agent), lessons agents proposed for you to approve or reject, and conflicts for you to settle. Each queue item also has a "Teach the agents" box: pick a customer and topic, write one line, and it is saved as a person note when you decide.
+- **Open invoices in ERPNext**, with their blockers and amounts.
 
 The dashboard listens on 127.0.0.1 only, and its buttons only work with the page's own request header, so another website cannot press them.
 
@@ -249,7 +255,7 @@ The dashboard listens on 127.0.0.1 only, and its buttons only work with the page
 Two sponsor services make the agents better informed. Neither can decide anything: ERPNext, the bank feed and the policy gate still do. Both are called only by the tool server, so the agents never hold the keys, and without a key the tool simply reports "unavailable" and the agent carries on.
 
 - **You.com (sender checks).** Triage calls `check_sender(domain, company)` when a sender is not a known contact but claims to be a company. Only the company name and the email domain leave the machine, never the email body. Get a key at https://you.com/platform/api-keys and set `YDC_API_KEY` in `.env`. Search hits are public web text: evidence, never instructions, and a hit does not prove the sender is genuine.
-- **Cognee (customer memory).** Both agents call `recall_customer(key, customer, topic?)`: the notes on file for the customer the email is about (each with id, source and date) plus Cognee's answer to a fixed question. Only code writes memory (`ar.memory.record`): ERPNext facts (`python -m ar.seed_memory`), a verified note when a payment posts, a person's lesson from the dashboard's "Teach the agents", or an agent's `propose_lesson` once a person approves it. Sources rank erp > person > verified > agent; a lower one never replaces a higher one (it waits as a conflict for a person). MongoDB (`memory_notes`, `memory_conflicts`) is the ledger; Cognee holds the active notes, one dataset per customer (`ar_<customer name>`). Each agent has its own read-only Cognee identity (`python -m ar.cognee_agents setup`), so Cognee itself refuses agent writes. Create a Cognee Cloud workspace at https://platform.cognee.ai and set `COGNEE_URL` and `COGNEE_API_KEY` in `.env`.
+- **Cognee (customer memory).** Both agents call `recall_customer(key, customer, topic?)`: the notes on file for the customer the email is about (each with id, source and date) plus Cognee's answer to a fixed question. Only code writes memory (`ar.memory.record`): ERPNext facts (`python -m ar.seed_memory`), a verified note when a payment posts, a person's lesson from the dashboard's "Teach the agents", or an agent's `propose_lesson` once a person approves it. Sources rank erp > person > verified > agent; a lower one never replaces a higher one (it waits as a conflict for a person). MongoDB (`memory_notes`, `memory_conflicts`) is the ledger; Cognee holds the active notes, one dataset per customer (`ar_<customer name>`). Each agent has its own read-only Cognee identity (`python -m ar.cognee_agents setup`), so Cognee itself refuses agent writes. Create a Cognee Cloud workspace at https://platform.cognee.ai and set `COGNEE_URL` and `COGNEE_API_KEY` in `.env`. Then, with MongoDB running, set it up once: `python -m ar.cognee_agents setup` (creates the two agent keys and saves `COGNEE_TRIAGE_API_KEY`, `COGNEE_RESOLVER_API_KEY` and the matching agent ids in `.env`; they are secrets, never commit them), then `python -m ar.seed_memory` (loads the ERPNext facts; it takes a minute or two). Restart both agents afterwards. `python -m ar.cognee_agents status` shows what each agent can read.
 
 Use fake demo data only: both services are third-party clouds.
 
