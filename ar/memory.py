@@ -88,6 +88,8 @@ def clean_note(text: str, limit: int = MAX_NOTE_CHARS) -> str:
 
 def clean_memo(memo: str) -> str:
     """A bank memo is the one field the customer controls: kept short, quoted, and only if it is harmless."""
+    if not " ".join((memo or "").split()):
+        return "(no memo)"
     try:
         return clean_note(memo, MAX_MEMO_CHARS)
     except MemoryRefused:
