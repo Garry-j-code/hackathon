@@ -1,0 +1,21 @@
+Payment received and applied
+
+Hello {{customer_name}},
+
+Thank you. We have received your payment and applied it to your account as shown below.
+
+Amount received: {{currency}} {{amount}}
+Date received:   {{received_date}}
+Our reference:   {{payment_entry}} ({{bank_reference}})
+
+{{text_rows}}
+Total applied:   {{total_applied}}
+
+If anything here doesn't match your records, simply reply to this email and our team will look into it.
+
+Kind regards,
+Accounts Receivable
+Northstar Supply Co.
+
+This confirmation was generated automatically from our accounting records after your payment was posted.
+We will never ask you to change bank details by email. If you receive such a request, please call us before acting on it.

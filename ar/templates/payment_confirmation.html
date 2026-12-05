@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment received</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f2ee;">
+<div style="display:none;max-height:0;overflow:hidden;">We have applied your payment of {{currency}} {{amount}}.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f4f2ee;">
+  <tr>
+    <td align="center" style="padding:24px 12px;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:100%;background-color:#ffffff;border:1px solid #e6e3dc;border-radius:8px;">
+        <tr>
+          <td style="padding:24px 32px;border-bottom:3px solid #1f4e79;">
+            <div style="font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;color:#1f4e79;">Northstar Supply Co.</div>
+            <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#6b6860;padding-top:2px;">Accounts Receivable</div>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:28px 32px 8px 32px;">
+            <div style="font-family:Arial,Helvetica,sans-serif;font-size:22px;font-weight:bold;color:#1f1e1c;">Payment received and applied</div>
+            <p style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:22px;color:#1f1e1c;margin:16px 0 0 0;">Hello {{customer_name}},</p>
+            <p style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:22px;color:#1f1e1c;margin:12px 0 0 0;">Thank you. We have received your payment and applied it to your account as shown below.</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 32px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f7f6f3;border-radius:6px;">
+              <tr>
+                <td style="padding:14px 16px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#6b6860;">Amount received</td>
+                <td align="right" style="padding:14px 16px;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:bold;color:#1f1e1c;">{{currency}} {{amount}}</td>
+              </tr>
+              <tr>
+                <td style="padding:0 16px 8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#6b6860;">Date received</td>
+                <td align="right" style="padding:0 16px 8px 16px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1f1e1c;">{{received_date}}</td>
+              </tr>
+              <tr>
+                <td style="padding:0 16px 14px 16px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#6b6860;">Our reference</td>
+                <td align="right" style="padding:0 16px 14px 16px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1f1e1c;">{{payment_entry}} ({{bank_reference}})</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:8px 32px 8px 32px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <th align="left" style="padding:8px 12px;border-bottom:2px solid #1f4e79;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b6860;text-transform:uppercase;">Invoice</th>
+                <th align="right" style="padding:8px 12px;border-bottom:2px solid #1f4e79;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b6860;text-transform:uppercase;">Invoice total</th>
+                <th align="right" style="padding:8px 12px;border-bottom:2px solid #1f4e79;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b6860;text-transform:uppercase;">Applied</th>
+                <th align="right" style="padding:8px 12px;border-bottom:2px solid #1f4e79;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b6860;text-transform:uppercase;">Balance</th>
+              </tr>
+              {{rows}}
+              <tr>
+                <td colspan="2" style="padding:12px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;color:#1f1e1c;">Total applied</td>
+                <td align="right" style="padding:12px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;color:#1f1e1c;">{{total_applied}}</td>
+                <td></td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 32px 28px 32px;">
+            <p style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:21px;color:#1f1e1c;margin:0;">If anything here doesn't match your records, simply reply to this email and our team will look into it.</p>
+            <p style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:21px;color:#1f1e1c;margin:16px 0 0 0;">Kind regards,<br>Accounts Receivable<br>Northstar Supply Co.</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:14px 32px;background-color:#f7f6f3;border-top:1px solid #e6e3dc;border-radius:0 0 8px 8px;">
+            <p style="font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;color:#8a877f;margin:0;">This confirmation was generated automatically from our accounting records after your payment was posted. We will never ask you to change bank details by email. If you receive such a request, please call us before acting on it.</p>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>
