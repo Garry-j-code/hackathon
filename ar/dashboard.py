@@ -8,7 +8,9 @@ serves one page that refreshes every few seconds:
   - the human queue (escalations waiting for a person)
   - a scorecard
   - open invoices in ERPNext
-The human queue has approve / reject buttons (see ar.human). Binds to 127.0.0.1 only, and decision
+The human queue has approve / reject buttons (see ar.human), each with an optional "teach the agents" lesson.
+A Memory panel (GET /api/memory) shows what the agents know per customer, lessons to approve and conflicts to
+settle (POST /api/memory/decide, see ar.memory). Binds to 127.0.0.1 only, and decision
 requests must carry the page's own header, so another website cannot press the buttons.
 """
 
@@ -19,7 +21,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config, human, store
+from . import config, human, memory, store
 from .erp import Erp, ErpError
 
 HOST, PORT = "127.0.0.1", int(config.get("AR_DASHBOARD_PORT", "8765"))
@@ -98,6 +100,22 @@ def step(e: dict) -> dict | None:
     elif k == "human_decision":
         s.update(who="person", text=f"Person {e.get('status')} {e.get('item')}: {e.get('outcome')}", detail=e.get("note") or "",
                  tone="good" if e.get("status") in ("approved", "handled") else "info")
+    elif k == "memory_recall":
+        n = len(e.get("notes") or [])
+        s.update(text=f"Recalled {n} note{'s' if n != 1 else ''} for {e.get('customer')}" + (f" ({e['topic'].replace('_', ' ')})" if e.get("topic") else ""),
+                 detail=", ".join(e.get("notes") or []) + ("; Cognee answered" if e.get("cognee_answered") else
+                                                           f"; Cognee: {e['cognee_error']}" if e.get("cognee_error") else ""), tone="memory")
+    elif k == "memory_recorded":
+        s.update(text=f"Learned {e.get('note')} ({e.get('source')}, {str(e.get('topic', '')).replace('_', ' ')})", detail=e.get("text") or "",
+                 tone="memory")
+        if e.get("replaced"):
+            s["detail"] += f"  (replaces {', '.join(e['replaced'])})"
+    elif k == "lesson_proposed":
+        s.update(text=f"Proposed a lesson {e.get('note')} for a person to approve", detail=e.get("text") or "", tone="memory")
+    elif k == "memory_conflict":
+        s.update(text=f"Memory conflict {e.get('conflict')}: {' vs '.join(e.get('notes') or [])}", detail=e.get("reason") or "", tone="warn")
+    elif k == "memory_conflict_resolved":
+        s.update(text=f"Conflict {e.get('conflict')} settled: kept {e.get('kept')}", detail=f"by {e.get('by')} ({e.get('rule')})", tone="memory")
     elif k in ("tool_error", "mail_wake_failed", "mail_wake_gave_up", "mail_refused"):
         s.update(text=k.replace("_", " "), detail=e.get("error") or e.get("reason") or "", tone="bad")
     else:
@@ -229,6 +247,45 @@ def state() -> dict:
             "scorecard": scorecard(lines, events), "queue": queue, "invoices": invoices, "erp_error": erp_error}
 
 
+def memory_state() -> dict:
+    """Everything the Memory panel shows, from the ledger (fast even when Cognee is slow)."""
+    try:
+        all_notes = memory.notes(status=None)
+        found = memory.conflicts()
+    except memory.MemoryUnavailable as exc:
+        return {"error": str(exc)}
+    by_id = {n["id"]: n for n in all_notes}
+    customers = {}
+    for n in all_notes:
+        if n["status"] in ("active", "superseded", "held"):
+            customers.setdefault(n["customer"], []).append(n)
+    for c in found:
+        c["a"], c["b"] = by_id.get(c["note_a"]), by_id.get(c["note_b"])
+    today = datetime.now().date().isoformat()
+    return {
+        "customers": [{"name": k, "notes": sorted(v, key=lambda n: (n["status"] != "active", n["topic"], n["id"]))} for k, v in sorted(customers.items())],
+        "lessons": [n for n in all_notes if n["status"] == "proposed"],
+        "conflicts": found[:30],
+        "topics": sorted(memory.TOPICS),
+        "tiles": {"active": sum(1 for n in all_notes if n["status"] == "active"),
+                  "learned_today": sum(1 for n in all_notes if n["ts"].startswith(today) and n["source"] != "erp"),
+                  "lessons_waiting": sum(1 for n in all_notes if n["status"] == "proposed"),
+                  "conflicts_open": sum(1 for c in found if c["status"] == "open"),
+                  "conflicts_settled": sum(1 for c in found if c["status"] in ("auto", "resolved"))},
+    }
+
+
+def memory_decide(req: dict) -> dict:
+    kind, item, person = str(req.get("kind", "")), str(req.get("id", "")), "dashboard"
+    if kind == "lesson" and req.get("verdict") == "approve":
+        return memory.approve_lesson(item, person, str(req.get("text") or "") or None)
+    if kind == "lesson" and req.get("verdict") == "reject":
+        return memory.reject_lesson(item, person)
+    if kind == "conflict":
+        return memory.settle(item, str(req.get("keep", "")), person, str(req.get("reason", "")))
+    raise memory.MemoryRefused("unknown memory decision")
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
@@ -243,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/api/state":
             self._send(200, json.dumps(state(), ensure_ascii=False, default=str).encode("utf-8"), "application/json")
+        elif self.path == "/api/memory":
+            self._send(200, json.dumps(memory_state(), ensure_ascii=False, default=str).encode("utf-8"), "application/json")
         else:
             self._send(404, b"not found", "text/plain")
 
@@ -257,17 +316,23 @@ class Handler(BaseHTTPRequestHandler):
                 and (self.headers.get("Content-Type") or "").startswith("application/json"))
 
     def do_POST(self):
-        if self.path != "/api/decide":
+        if self.path not in ("/api/decide", "/api/memory/decide"):
             return self._send(404, b"not found", "text/plain")
         if not self._local_request():
             return self._send(403, b'{"error": "forbidden"}', "application/json")
         try:
             length = min(int(self.headers.get("Content-Length") or 0), 10_000)
             req = json.loads(self.rfile.read(length) or b"{}")
-            item = human.decide(str(req.get("id", "")), str(req.get("verdict", "")), str(req.get("note", "")))
+            if self.path == "/api/memory/decide":
+                item = memory_decide(req)
+            else:
+                teach = req.get("teach") if isinstance(req.get("teach"), dict) else None
+                item = human.decide(str(req.get("id", "")), str(req.get("verdict", "")), str(req.get("note", "")), teach=teach)
             body, code = {"ok": True, "item": item}, 200
-        except human.DecisionError as exc:
+        except (human.DecisionError, memory.MemoryRefused) as exc:
             body, code = {"ok": False, "error": str(exc)}, 409
+        except memory.MemoryUnavailable as exc:
+            body, code = {"ok": False, "error": str(exc)}, 503
         except (ValueError, TypeError):
             body, code = {"ok": False, "error": "bad request"}, 400
         except Exception as exc:  # ERPNext or SMTP failure while carrying out an approval
