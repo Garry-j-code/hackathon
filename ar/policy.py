@@ -51,19 +51,31 @@ CONFIRMS_PAYMENT = [re.compile(p, re.IGNORECASE) for p in (
     r"\b(invoice|account|balance|INV-\d+)\s+(is|has\s+been|was)\s+(now\s+)?(fully\s+)?(paid|settled|cleared)\b",
     r"\bmarked\s+(as\s+)?(paid|settled)\b",
     r"\bpaid\s+in\s+full\b",
+    rf"\b{_MONEY}\s+(received|applied|recorded|posted|credited|processed|cleared|settled)\b",  # "Payment received."
+    r"\breceived\s+with\s+thanks\b",
+    r"\b(all|everything)\s+(is\s+)?(now\s+)?(settled|squared\s+away|sorted)\b",  # "All settled on our side."
+    rf"\b(your|the)\s+{_MONEY}\s+(landed|arrived|came\s+(in|through)|(has|have)\s+(landed|arrived)|cleared)\b",  # "Your wire came through."
+    # "Thank you for your payment." but not "Thank you for your payment details."
+    rf"\bthank(s|\s+you)\s+for\s+(your|the)\s+(\w+\s+)?{_MONEY}\b(?!\s+(details|information|info|advice|reference|date|proof|confirmation))",
 )]
-# A negation earlier in the same sentence turns a match into its opposite: "has not yet been marked paid".
-_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until)\b|n't\b|\byet\s+to\b", re.IGNORECASE)
+# A negation or condition turns a match into its opposite: "has not yet been marked paid", "once your payment is received".
+_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until|once|when|if|after)\b|n['’]t\b|\byet\s+to\b|\bas\s+soon\s+as\b", re.IGNORECASE)
+# A comma, semicolon, colon or dash ends the clause a negation can reach: "No worries, we received your payment."
+_CLAUSE_BREAK = re.compile(r"[,;:—–]")
+NEGATION_REACH = 3  # words
+
+
+def _negated(text: str, match: re.Match) -> bool:
+    """A negation counts only inside the match or within NEGATION_REACH words just before it, in the same clause."""
+    sentence_start = max(text.rfind(c, 0, match.start()) for c in ".!?\n") + 1
+    clause = _CLAUSE_BREAK.split(text[sentence_start:match.start()])[-1]
+    nearby = " ".join(re.findall(r"[\w'’]+", clause)[-NEGATION_REACH:])
+    return bool(_NEGATION.search(nearby) or _NEGATION.search(match.group(0)))
 
 
 def confirms_payment(text: str) -> bool:
     """True when the text tells the customer their payment arrived or the invoice is paid."""
-    for pattern in CONFIRMS_PAYMENT:
-        for m in pattern.finditer(text):
-            sentence_start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
-            if not _NEGATION.search(text[sentence_start:m.start()] + " " + m.group(0)):
-                return True
-    return False
+    return any(not _negated(text, m) for pattern in CONFIRMS_PAYMENT for m in pattern.finditer(text))
 # Requests to change bank or remittance details, in either direction.
 BANK_CHANGE = re.compile(
     r"\b(new|updated|changed?|different)\s+(bank|banking|account|remittance|wire|payment)\s*(details|account|information|info|instructions)?\b",
