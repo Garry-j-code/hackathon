@@ -264,6 +264,7 @@ Use fake demo data only: both services are third-party clouds.
 | `recall_customer`, `remember_outcome` | no | yes | no (per-customer memory in Cognee: background notes, never proof) |
 | `search_bank_feed` | no | yes | no (read only) |
 | `propose_payment` | no | yes | yes: posts, escalates or blocks. Amounts above `AR_MAX_AUTO_PAYMENT` are escalated. After a payment posts, the system sends the confirmation email itself |
+| `resend_payment_confirmation` | no | yes | yes: re-sends the system confirmation for an invoice's posted Payment Entry when a customer asks about a payment already posted; once per email; same policy check as the first confirmation |
 | `update_invoice` | no | yes | yes |
 | `send_email` | no | yes | yes: sends, escalates or blocks. Every email must be a reply to a saved customer email (`reply_to_key` is required), and the agent cannot write a payment confirmation |
 | `read_attachment` | yes | yes | no (read only; text of a PDF, CSV or text file the sender attached, marked as data) |

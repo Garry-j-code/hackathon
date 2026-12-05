@@ -228,6 +228,32 @@ def send_payment_confirmation(key: str | None, txn: dict, allocations: list[dict
         return f"confirmation not sent: {exc}"
 
 
+def t_resend_payment_confirmation(args: dict) -> str:
+    """A customer asks about a payment that was already posted ("did you get our payment?"). An agent may not
+    confirm it in its own words, so code re-sends the system confirmation for the invoice's posted Payment Entry,
+    built from ERPNext and the bank feed and checked by the same policy as the first one."""
+    key, invoice = str(args.get("key", "")).strip(), str(args.get("invoice", "")).strip().upper()
+    record = mailbox.load(key)
+    if record is None:
+        raise ToolError(f"no saved email {key!r}")
+    entries = erp().list("Payment Entry", [["Payment Entry Reference", "reference_name", "=", invoice], ["docstatus", "=", 1]],
+                         ["name", "reference_no"], limit=5, order_by="posting_date desc")
+    if not entries:
+        raise ToolError(f"no posted payment for {invoice} in ERPNext: do not tell the customer it was received")
+    entry = erp().get("Payment Entry", entries[0]["name"])
+    if entries[0]["name"] in (record.get("confirmations_resent") or []):
+        raise ToolError(f"the confirmation for {entries[0]['name']} was already re-sent in answer to {key}")
+    txn = next((r for r in bank_feed() if r["id"] == entry.get("reference_no")), None)
+    if txn is None:
+        raise ToolError(f"{entries[0]['name']} has no bank line in the feed ({entry.get('reference_no')!r}): escalate instead")
+    allocations = [{"invoice": r["reference_name"], "amount": float(r["allocated_amount"])}
+                   for r in entry.get("references") or [] if r.get("reference_doctype", "Sales Invoice") == "Sales Invoice"]
+    told = send_payment_confirmation(key, txn, allocations, entry["name"])
+    if told.startswith("confirmation sent"):
+        mailbox.annotate(key, confirmations_resent=[*(record.get("confirmations_resent") or []), entry["name"]])
+    return f"{entry['name']} ({txn['id']}, {', '.join(a['invoice'] for a in allocations)}): {told}"
+
+
 def t_check_sender(args: dict) -> str:
     try:
         found = websearch.check_sender(str(args.get("domain", "")), str(args.get("company", "")))
@@ -600,6 +626,9 @@ TOOLS = {
                    _schema({"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"},
                             "reply_to_key": {"type": "string", "description": "Key of the saved email this answers, e.g. MAIL-0003"},
                             "reason": {"type": "string", "description": "One line: why you are sending this"}}, ["to", "subject", "body", "reply_to_key", "reason"])),
+    "resend_payment_confirmation": (t_resend_payment_confirmation, "When a customer asks about a payment that is already posted (the invoice is paid in ERPNext), re-send our automatic payment confirmation for that invoice in reply to their email. Use this instead of writing that the payment arrived: you may not confirm a payment in your own words. Checked by the policy gate; once per email.",
+                                    _schema({"key": {"type": "string", "description": "The email asking, e.g. MAIL-0003"},
+                                             "invoice": {"type": "string", "description": "The paid invoice, e.g. INV-1042"}}, ["key", "invoice"])),
     "send_document": (t_send_document, "Reply to an email with one of our documents attached, fetched from ERPNext: w9 (our W-9), insurance_certificate, or invoice_copy (needs invoice). Write the covering note in body; the policy gate decides whether it goes out.",
                       _schema({"key": {"type": "string", "description": "The email this answers, e.g. MAIL-0003"},
                                "document": {"type": "string", "enum": sorted(policy.SENDABLE_DOCUMENTS)},
@@ -652,7 +681,8 @@ ROLES = {
     "triage": ["list_emails", "read_email", "read_attachment", "classify_email", "check_sender", "lookup_invoice", "route_to_agent",
                "escalate_to_human", "close_card"],
     "resolver": ["list_emails", "read_email", "read_attachment", "lookup_invoice", "recall_customer", "remember_outcome", "search_bank_feed",
-                 "propose_payment", "update_invoice", "file_attachment", "send_email", "send_document", "escalate_to_human", "close_card"],
+                 "propose_payment", "resend_payment_confirmation", "update_invoice", "file_attachment", "send_email", "send_document",
+                 "escalate_to_human", "close_card"],
 }
 
 

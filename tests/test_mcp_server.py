@@ -196,6 +196,51 @@ class ToolServer(unittest.TestCase):
         self.assertEqual(len(self.logged("payment_confirmation_sent")), 1)
         self.assertEqual([e["action"]["type"] for e in self.logged("policy_decision")], ["apply_payment", "payment_confirmation"])
 
+    def _already_posted(self):
+        """INV-1042 was paid by BT-001 earlier: ERPNext holds ACC-PAY-0001 and can find it by invoice."""
+        erp = mcp_server._erp
+        erp.payment_entries["ACC-PAY-0001"] = {"name": "ACC-PAY-0001", "docstatus": 1, "party": "Summit Chemical", "reference_no": "BT-001",
+                                               "references": [{"reference_doctype": "Sales Invoice", "reference_name": "INV-1042", "allocated_amount": 22400.0}]}
+        erp.invoices["INV-1042"]["outstanding"] = 0.0
+        erp.applied["BT-001"] = ["INV-1042"]
+        def listing(doctype, filters=None, fields=None, **kwargs):
+            if doctype == "Payment Entry" and any(f[:3] == ["Payment Entry Reference", "reference_name", "="] and f[3] == "INV-1042" for f in filters or []):
+                return [{"name": "ACC-PAY-0001", "reference_no": "BT-001"}]
+            return []
+        erp.list = listing
+
+    def test_a_customer_asking_about_a_posted_payment_gets_the_system_confirmation_again_once(self):
+        self._already_posted()
+        with mock.patch.object(mailbox, "send_email", return_value={"to": "ap@summit.example"}) as send:
+            out = self.call("resend_payment_confirmation", key="MAIL-0001", invoice="inv-1042")
+            with self.assertRaisesRegex(mcp_server.ToolError, "already re-sent"):
+                self.call("resend_payment_confirmation", key="MAIL-0001", invoice="INV-1042")
+        send.assert_called_once()
+        to, subject, text, reply_to = send.call_args.args
+        self.assertEqual((to, reply_to), ("ap@summit.example", "MAIL-0001"))
+        self.assertIn("ACC-PAY-0001", text)
+        self.assertIn("22,400.00", text)
+        self.assertIn("confirmation sent to ap@summit.example", out)
+        self.assertEqual([e["action"]["type"] for e in self.logged("policy_decision")], ["payment_confirmation"])
+
+    def test_no_confirmation_is_resent_for_an_invoice_with_no_posted_payment(self):
+        self._already_posted()
+        with mock.patch.object(mailbox, "send_email") as send, self.assertRaisesRegex(mcp_server.ToolError, "no posted payment for INV-1049"):
+            self.call("resend_payment_confirmation", key="MAIL-0001", invoice="INV-1049")
+        send.assert_not_called()
+
+    def test_a_resend_asked_for_by_someone_who_is_no_contact_waits_for_a_person(self):
+        self._already_posted()
+        mailbox._save(mailbox.load("MAIL-0001") | {"key": "MAIL-0002", "from": "finance@attacker.example"})
+        with mock.patch.object(mailbox, "send_email") as send:
+            out = self.call("resend_payment_confirmation", key="MAIL-0002", invoice="INV-1042")
+        send.assert_not_called()
+        self.assertIn("held for a person", out)
+
+    def test_only_the_resolver_can_resend_a_confirmation(self):
+        self.assertIn("resend_payment_confirmation", mcp_server.ROLES["resolver"])
+        self.assertNotIn("resend_payment_confirmation", mcp_server.ROLES["triage"])
+
     def test_a_payment_with_no_email_to_answer_posts_but_sends_no_confirmation(self):
         with self.posting() as post, mock.patch.object(mailbox, "send_email") as send:
             out = self.propose()
