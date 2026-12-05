@@ -8,6 +8,10 @@ Two kinds of item:
   - an agent's own escalation (agent_escalation): approve marks it handled, reject dismisses it. Nothing
     is carried out; the note records what the person did.
 Every decision is saved on the queue item in MongoDB and logged as a human_decision event.
+
+An item can be decided once. decide() first claims it (open -> processing, in one atomic MongoDB step), so a
+second click or a second person is refused while it is being carried out. If carrying it out fails, the item goes
+back to open with the error in last_error, so a person can look again.
 """
 
 from datetime import datetime, timezone
@@ -130,25 +134,39 @@ def decide(item_id: str, verdict: str, note: str = "", person: str = "dashboard"
     item = d.human_queue.find_one({"id": item_id}, {"_id": 0})
     if item is None:
         raise DecisionError(f"no queue item {item_id}")
-    if item.get("status") != "open":
-        raise DecisionError(f"{item_id} is already {item.get('status')}")
+    # Claim the item before doing anything, in one atomic step. A second click, or a second person, finds it
+    # taken, so an approval is never carried out twice (two sends, two payments).
+    claimed = d.human_queue.find_one_and_update(
+        {"id": item_id, "status": "open"},
+        {"$set": {"status": "processing", "claimed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}}, {"_id": 0})
+    if claimed is None:
+        raise DecisionError(f"{item_id} is already being handled or has been decided")
+    item = claimed
     action = item.get("action") or {}
     executable = action.get("type") in EXECUTABLE
     outcome, recheck = "", None
-    if verdict == "approve" and executable:
-        facts = _facts(action)
-        recheck = policy.check(action, facts)
-        if recheck.verdict == policy.BLOCK:
-            raise DecisionError("the policy blocks this action, so it cannot be approved: " + "; ".join(recheck.reasons))
-        outcome = _carry_out(action, facts)
-        status = "approved"
-    elif verdict == "approve":
-        status, outcome = "handled", "marked handled by a person"
-    else:
-        status, outcome = "rejected", "rejected; nothing carried out" if executable else "dismissed"
+    try:
+        if verdict == "approve" and executable:
+            facts = _facts(action)
+            recheck = policy.check(action, facts)
+            if recheck.verdict == policy.BLOCK:
+                raise DecisionError("the policy blocks this action, so it cannot be approved: " + "; ".join(recheck.reasons))
+            outcome = _carry_out(action, facts)
+            status = "approved"
+        elif verdict == "approve":
+            status, outcome = "handled", "marked handled by a person"
+        else:
+            status, outcome = "rejected", "rejected; nothing carried out" if executable else "dismissed"
+    except Exception as exc:
+        # Nothing was decided: put the item back so a person can look again, and say what went wrong.
+        d.human_queue.update_one({"id": item_id, "status": "processing"}, {"$set": {"status": "open", "last_error": str(exc)[:500]}})
+        events.log("human_decision_failed", item=item_id, verdict=verdict, error=f"{type(exc).__name__}: {exc}")
+        raise
     update = {"status": status, "decided_by": person, "decided_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "note": (note or "").strip()[:1000] or item.get("note", ""), "outcome": outcome}
-    d.human_queue.update_one({"id": item_id, "status": "open"}, {"$set": update})
+    if item.get("last_error"):
+        update["last_error"] = ""  # an earlier attempt failed; this one did not
+    d.human_queue.update_one({"id": item_id, "status": "processing"}, {"$set": update})
     events.log("human_decision", item=item_id, key=action.get("key") or action.get("reply_to_key") or _email_key_for(action), verdict=verdict,
                status=status, outcome=outcome, note=update["note"], action_type=action.get("type"),
                recheck=recheck.to_dict() if recheck else None)

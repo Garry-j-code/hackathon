@@ -21,6 +21,15 @@ class FakeCollection:
         if d and all(d.get(k) == v for k, v in query.items()):
             d.update(update["$set"])
 
+    def find_one_and_update(self, query, update, projection=None):
+        """Like MongoDB: change the first matching item and return it as it was before, or None if nothing matches."""
+        d = self.docs.get(query["id"])
+        if d and all(d.get(k) == v for k, v in query.items()):
+            before = dict(d)
+            d.update(update["$set"])
+            return before
+        return None
+
 
 class FakeDb:
     def __init__(self, docs):
@@ -222,6 +231,92 @@ class Decisions(unittest.TestCase):
         logged = (events.EVENTS).read_text(encoding="utf-8")
         self.assertIn('"kind": "human_decision"', logged)
         self.assertIn('"key": "MAIL-0008"', logged)
+
+
+HELD_EMAIL = {"id": "HQ-7", "status": "open", "ts": "2026-12-05T03:14:26+00:00", "reasons": ["new@summit.example is not a contact on file"],
+              "action": {"type": "send_email", "to": "new@summit.example", "subject": "Re: W-9", "body": "Hello.", "reply_to_key": "MAIL-0001"}}
+
+
+class ApproveOnce(unittest.TestCase):
+    """A queue item is claimed before anything is done, so approving it twice carries it out once."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.db = FakeDb([dict(HELD_EMAIL)])
+        for p in (mock.patch.object(store, "db", return_value=self.db), mock.patch.object(events, "LOG_DIR", tmp),
+                  mock.patch.object(events, "EVENTS", tmp / "events.jsonl"),
+                  mock.patch.object(human, "_facts", return_value={}),
+                  mock.patch.object(policy, "check", return_value=policy.Decision(policy.ESCALATE, ["not a contact"]))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def item(self):
+        return self.db.human_queue.docs["HQ-7"]
+
+    def test_two_decisions_on_one_open_item_carry_it_out_exactly_once(self):
+        from ar import mailbox
+        refused = []
+
+        def send(*args, **kwargs):
+            # a second click lands while the first is still sending: the item is claimed, so it is refused
+            self.assertEqual(self.item()["status"], "processing")
+            self.assertIn("claimed_at", self.item())
+            try:
+                human.decide("HQ-7", "approve", "second click")
+            except human.DecisionError as exc:
+                refused.append(str(exc))
+            return {"to": "new@summit.example"}
+
+        with mock.patch.object(mailbox, "send_email", side_effect=send) as sent:
+            out = human.decide("HQ-7", "approve", "first click")
+            with self.assertRaises(human.DecisionError) as late:  # and one that comes after it finished
+                human.decide("HQ-7", "approve", "late click")
+        self.assertEqual(sent.call_count, 1)
+        self.assertEqual(refused, ["HQ-7 is already being handled or has been decided"])
+        self.assertIn("already being handled or has been decided", str(late.exception))
+        self.assertEqual((out["status"], self.item()["status"], self.item()["note"]), ("approved", "approved", "first click"))
+
+    def test_an_item_being_handled_cannot_be_decided_by_anyone_else(self):
+        self.item()["status"] = "processing"
+        with self.assertRaises(human.DecisionError) as ctx:
+            human.decide("HQ-7", "reject")
+        self.assertIn("already being handled or has been decided", str(ctx.exception))
+        self.assertEqual(self.item()["status"], "processing")  # the refusal changed nothing
+
+    def test_a_failure_puts_the_item_back_open_with_the_error(self):
+        from ar import mailbox
+        with mock.patch.object(mailbox, "send_email", side_effect=mailbox.MailError("smtp is down")), self.assertRaises(mailbox.MailError):
+            human.decide("HQ-7", "approve", "try it")
+        self.assertEqual(self.item()["status"], "open")
+        self.assertIn("smtp is down", self.item()["last_error"])
+        self.assertNotIn("decided_by", self.item())
+        self.assertIn('"kind": "human_decision_failed"', events.EVENTS.read_text(encoding="utf-8"))
+
+    def test_after_a_failure_the_item_can_be_approved_and_carried_out_once(self):
+        from ar import mailbox
+        with mock.patch.object(mailbox, "send_email", side_effect=mailbox.MailError("smtp is down")), self.assertRaises(mailbox.MailError):
+            human.decide("HQ-7", "approve")
+        with mock.patch.object(mailbox, "send_email", return_value={"to": "new@summit.example"}) as sent:
+            out = human.decide("HQ-7", "approve", "second try")
+        sent.assert_called_once()
+        self.assertEqual((out["status"], self.item()["status"], self.item()["last_error"]), ("approved", "approved", ""))
+
+    def test_a_policy_block_on_the_fresh_check_puts_the_item_back_open(self):
+        with mock.patch.object(policy, "check", return_value=policy.Decision(policy.BLOCK, ["no longer allowed"])), \
+             self.assertRaises(human.DecisionError):
+            human.decide("HQ-7", "approve")
+        self.assertEqual((self.item()["status"], self.item()["last_error"].startswith("the policy blocks")), ("open", True))
+
+    def test_a_rejection_is_claimed_too(self):
+        out = human.decide("HQ-7", "reject", "no")
+        self.assertEqual((out["status"], self.item()["status"]), ("rejected", "rejected"))
+        with self.assertRaises(human.DecisionError):
+            human.decide("HQ-7", "approve")
+
+    def test_an_unknown_item_is_still_reported_as_unknown(self):
+        with self.assertRaises(human.DecisionError) as ctx:
+            human.decide("HQ-404", "approve")
+        self.assertIn("no queue item HQ-404", str(ctx.exception))
 
 
 class DashboardPage(unittest.TestCase):
