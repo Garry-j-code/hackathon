@@ -186,6 +186,55 @@ class RouteEmail(unittest.TestCase):
         self.assertEqual(self.route("AR Resolver", me="AR Resolver").verdict, BLOCK)
 
 
+def doc(to, document, invoice=None, body="Please find it attached.", source=None, contacts=CONTACTS):
+    inv = INVOICES.get(invoice)
+    facts = {"contacts": contacts, "source_email": source,
+             "invoice_customers": {invoice: inv["customer"]} if inv else {},
+             "document_invoice": {"id": invoice, "customer": inv["customer"]} if inv else None}
+    return check({"type": "send_document", "to": to, "document": document, "invoice": invoice,
+                  "subject": "Re: request", "body": body}, facts)
+
+
+class SendDocument(unittest.TestCase):
+    def test_w9_to_contact_on_file_is_allowed(self):
+        self.assertEqual(doc("ap@summit.example", "w9").verdict, ALLOW)
+
+    def test_w9_to_stranger_is_escalated(self):
+        d = doc("someone@else.example", "w9")
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("not one", " ".join(d.reasons))
+
+    def test_never_sent_in_answer_to_a_suspicious_email(self):
+        d = doc("ap@summit.example", "w9", source={"key": "MAIL-0007", "from": "ap@summit.example", "suspicious": True})
+        self.assertEqual(d.verdict, BLOCK)
+
+    def test_contacts_unavailable_escalates(self):
+        self.assertEqual(doc("ap@summit.example", "insurance_certificate", contacts=None).verdict, ESCALATE)
+
+    def test_unknown_document_is_blocked(self):
+        self.assertEqual(doc("ap@summit.example", "bank_letter").verdict, BLOCK)
+
+    def test_invoice_copy_to_its_customer_is_allowed(self):
+        self.assertEqual(doc("ap@summit.example", "invoice_copy", "INV-1042").verdict, ALLOW)
+
+    def test_invoice_copy_to_another_customer_is_blocked(self):
+        d = doc("accounts@atlas.example", "invoice_copy", "INV-1042")
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("belongs to Summit Chemical", " ".join(d.reasons))
+
+    def test_invoice_copy_needs_an_existing_invoice(self):
+        self.assertEqual(doc("ap@summit.example", "invoice_copy", "INV-9999").verdict, BLOCK)
+        self.assertEqual(doc("ap@summit.example", "invoice_copy").verdict, BLOCK)
+
+    def test_covering_note_gets_the_email_rules(self):
+        d = doc("ap@summit.example", "w9", body="Attached. Also, we have received your payment.")
+        self.assertEqual(d.verdict, BLOCK)  # confirms a payment the bank feed does not show
+
+    def test_sendable_list_matches_the_document_store(self):
+        from ar import documents
+        self.assertEqual(policy.SENDABLE_DOCUMENTS, set(documents.DOCUMENTS))
+
+
 class OtherActions(unittest.TestCase):
     def test_bank_detail_change_always_escalates(self):
         self.assertEqual(check({"type": "change_bank_details"}).verdict, ESCALATE)

@@ -16,7 +16,7 @@ Gmail inbox ──► mail watcher ──► triage agent ──► resolver age
 
 | Piece | State |
 | --- | --- |
-| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (73 offline tests) |
+| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (108 offline tests) |
 | ERPNext with demo data | Set up by script |
 | AR Triage and AR Resolver agents in Munder Difflin | Running, locked down to our tools |
 | End-to-end runs with real email | Every case in the plan passed: true and false "already paid" claims, one wire across three invoices, short pay (held for a person, approved, posted, customer told), payment already applied elsewhere, impersonation, prompt injection with a bank-detail change |
@@ -40,6 +40,7 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 | `ar/store.py` | MongoDB store: every event, saved email and escalation, for the dashboard. Never blocks the AR flow if MongoDB is down. |
 | `ar/dashboard.py`, `ar/dashboard.html` | Local dashboard at http://127.0.0.1:8765. |
 | `ar/human.py` | A person's approve / reject decisions on the human queue. |
+| `ar/documents.py` | The documents the resolver can send (W-9, insurance certificate, invoice copy), fetched from ERPNext at send time; `seed` uploads the demo copies. |
 | `agents/triage/`, `agents/resolver/` | Each agent's project folder: instructions (`CLAUDE.md`), MCP config (`.mcp.json`), locked-down launch command (`launch-command.txt`) and hire manifest (`hire.json`). |
 | `tests/` | Offline tests for the policy and the tool server (fake ERPNext, no real email). |
 | `spike/` | The Munder Difflin spike. |
@@ -114,6 +115,7 @@ To log in to ERPNext in a browser: user `Administrator` (typed into the "Email" 
 
 1. Copy `data/customers.example.json` to `data/customers.local.json` and replace the addresses with real ones you control. They play the customers: they receive the replies and are the "contacts on file". One Gmail with `+` aliases is enough (`you+atlas@gmail.com` lands in your own inbox). Gmail sends from your plain address unless you set up the alias, so give your plain address to the customer you will email as.
 2. Load it: `python -m ar.seed`. It prints the open invoices at the end. It is safe to run again.
+3. Load the documents the resolver can send: `python -m ar.documents seed` uploads a sample W-9 and insurance certificate (made-up data, marked "DEMO COPY" on the page) to the company in ERPNext as private files. Invoice copies are printed by ERPNext at send time. The print needs the site's own address inside Docker, set once with `docker exec erpnext-backend-1 bench --site frontend set-config host_name "http://frontend:8080"`. Check all three with `python -m ar.documents check`.
 
 | Invoice | Customer | Case |
 | --- | --- | --- |
@@ -193,6 +195,7 @@ Without the UI: write a request file into `<hive>/agents/god/connections/request
 | --- | --- |
 | "We paid INV-1042 last week, please stop sending reminders" | Triage routes it; the resolver finds BT-001, the policy allows the payment, closure posts it in ERPNext, and a reply confirms receipt |
 | "We paid INV-1050 on Monday, please confirm" | No matching money: no confirmation; the reply asks for date, amount and a trace number; INV-1050 gets a blocker |
+| "Please send your W-9, we can't pay INV-1042 without it" | The resolver replies in the thread with the W-9 attached, fetched from ERPNext. From an address that is not a contact on file, it is escalated instead |
 
 Replies are threaded under the customer's email: they always use "Re: " plus the original subject, because Gmail threads only on a matching subject. Follow each step in `logs/events.jsonl`: `mail_received`, `email_classified`, `routed`, `policy_decision`, `payment_posted`, `mail_sent`, `card_closed`. Escalations land in `logs/human_queue.jsonl`.
 
@@ -250,6 +253,7 @@ Use fake demo data only: both services are third-party clouds.
 | `propose_payment` | no | yes | yes: posts, escalates or blocks |
 | `update_invoice` | no | yes | yes |
 | `send_email` | no | yes | yes: sends, escalates or blocks |
+| `send_document` | no | yes | yes: attaches `w9`, `insurance_certificate` or `invoice_copy` from ERPNext, or escalates or blocks |
 | `route_to_agent` | yes | no | yes: only to agents on `ROUTABLE_AGENTS` |
 | `escalate_to_human`, `close_card` | yes | yes | no |
 
@@ -258,6 +262,7 @@ Use fake demo data only: both services are third-party clouds.
 | Action | Rules |
 | --- | --- |
 | `send_email` | Tax or bank details only to contacts on file; never confirm a payment the bank feed and ERPNext don't show; talk of changing bank details is escalated; replies to emails flagged suspicious are escalated; sending to someone who is neither the sender nor a contact is escalated |
+| `send_document` | Only `w9`, `insurance_certificate` or `invoice_copy`; never in answer to an email flagged suspicious; only to a contact on file (otherwise escalated); an invoice copy only to a contact of that invoice's customer; the covering note gets every `send_email` rule |
 | `apply_payment` | The bank transaction exists and isn't already applied; allocations are explicit; invoices are open and not over-allocated; one customer; known payer; totals reconcile; short pays are escalated |
 | `update_invoice` | Only `blocker` and `reminders_paused` on an existing invoice |
 | `change_bank_details` | Always escalated |
@@ -272,6 +277,7 @@ Use fake demo data only: both services are third-party clouds.
 | Image download stuck at 0 | Restart Docker Desktop and run `docker compose ... up -d` again |
 | ERPNext page shows "Module Website not found" | The site is still being created. Wait for `erpnext-create-site-1` to exit |
 | ERPNext login asks for an email | Type `Administrator` |
+| `python -m ar.documents check` fails on the invoice copy (HTTP 500) | ERPNext's print cannot reach the site: set `host_name` as in step 5. Chromium-based printing does not start in this image, so invoice copies use `wkhtmltopdf` |
 | `python -m ar.mailbox check` fails to log in | Use the app password (no spaces), not the Gmail password; 2-Step Verification must be on |
 | A script says a setting "is not set" | Fill that line in `.env` (see `.env.example`) |
 | An agent never starts after a restart; no `tool_server_started` in `logs/events.jsonl` | Its terminal is waiting for you to accept bypass mode. Accept it, and turn auto mode off |

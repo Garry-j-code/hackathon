@@ -119,6 +119,18 @@ class Decisions(unittest.TestCase):
         send.assert_not_called()
         self.assertIn("posted ACC-PAY-9; confirmation not sent", out["outcome"])
 
+    def test_approved_document_is_sent_after_a_fresh_policy_check(self):
+        from ar import mcp_server
+        self.db.human_queue.docs["HQ-3"] = {"id": "HQ-3", "status": "open", "ts": "2026-12-05T03:14:26+00:00", "reasons": ["not a contact"],
+                                            "action": {"type": "send_document", "document": "w9", "to": "new@summit.example",
+                                                       "subject": "Re: W-9", "body": "Attached.", "reply_to_key": "MAIL-0001"}}
+        with mock.patch.object(human, "_facts", return_value={}), \
+             mock.patch.object(policy, "check", return_value=policy.Decision(policy.ESCALATE, ["not a contact"])), \
+             mock.patch.object(mcp_server, "send_document_now", return_value={"to": "new@summit.example", "attachment": "northstar-w9-demo.pdf"}) as send:
+            out = human.decide("HQ-3", "approve", "Confirmed by phone with Summit's controller")
+        send.assert_called_once()
+        self.assertEqual((out["status"], out["outcome"]), ("approved", "sent northstar-w9-demo.pdf to new@summit.example"))
+
     def test_rejected_action_is_not_carried_out(self):
         with mock.patch.object(human, "_carry_out") as carry:
             out = human.decide("HQ-2", "reject", "Not acceptable")

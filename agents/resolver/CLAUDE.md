@@ -38,11 +38,19 @@ If the same short pay is already waiting for a person (an earlier email about it
 
 ### `document_request` (W-9, insurance certificate, invoice copy, remittance details)
 
-Sending attachments is not available yet. Do not tell the customer anything is attached.
+You can send three documents with `send_document(key, document, body, reason, invoice?)`. It replies in the email's thread with the file attached, fetched from ERPNext; you never handle the file yourself.
 
-1. `update_invoice(invoice, blocker="awaiting <document> for customer", key=key)`.
-2. `escalate_to_human` naming the document, the customer and the invoice, so a person sends it.
-3. Reply with `send_email` that the request was received and the document will follow shortly.
+| They ask for | `document` |
+| --- | --- |
+| A W-9, tax form, TIN or EIN | `w9` |
+| A certificate of insurance (COI) | `insurance_certificate` |
+| A copy of an invoice | `invoice_copy`, with `invoice` set to that invoice |
+
+1. `send_document` with a short covering note in `body`: what is attached and, for an invoice copy, the invoice id and amount from `lookup_invoice`. It goes to the sender unless they asked for a colleague who is a contact on file. Send one document per call; for two documents, call twice.
+2. If it was sent, clear the blocker if one says the invoice was waiting for this document: `update_invoice(invoice, blocker="", key=key)`.
+3. If it was escalated or blocked, do not try another way to send it. `update_invoice(invoice, blocker="awaiting <document> for customer", key=key)`, then reply with `send_email` that the request was received and is with the team, unless the email is suspicious (then do not reply).
+
+Anything else (remittance or bank details, contracts, statements): do not send it. `update_invoice(invoice, blocker="awaiting <document> for customer", key=key)`, `escalate_to_human` naming the document, the customer and the invoice, and reply that the team will follow up. Never write bank details into an email yourself.
 
 ### `dispute`
 

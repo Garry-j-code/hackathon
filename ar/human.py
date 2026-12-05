@@ -1,7 +1,7 @@
 """A person's decision on an item in the human queue, made from the dashboard.
 
 Two kinds of item:
-  - an action the policy escalated (apply_payment, send_email, update_invoice): approve carries it out
+  - an action the policy escalated (apply_payment, send_email, send_document, update_invoice): approve carries it out
     through closure or the mailbox, after checking the policy again on fresh facts. A person's approval
     overrides "escalate" but never "block". An approved payment is followed by a confirmation email to
     the customer (itself policy-checked) and an updated invoice blocker.
@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from . import closure, events, mailbox, policy, store
 
-EXECUTABLE = {"apply_payment", "send_email", "update_invoice"}
+EXECUTABLE = {"apply_payment", "send_email", "send_document", "update_invoice"}
 
 
 class DecisionError(Exception):
@@ -26,6 +26,8 @@ def _facts(action: dict) -> dict:
     from . import mcp_server as s
 
     kind = action.get("type")
+    if kind == "send_document":
+        return s.document_facts(action)
     if kind == "send_email":
         source = mailbox.load(action.get("reply_to_key") or "") if action.get("reply_to_key") else None
         return {"contacts": s.contacts_on_file(), "source_email": source, "payment_verified": s.payment_verified(source),
@@ -120,6 +122,12 @@ def _carry_out(action: dict, facts: dict) -> str:
     if kind == "send_email":
         sent = mailbox.send_email(action["to"], action["subject"], action["body"], action.get("reply_to_key"))
         return f"sent to {sent['to']}"
+    if kind == "send_document":
+        try:
+            sent = s.send_document_now(action)
+        except s.ToolError as exc:
+            raise DecisionError(str(exc)) from None
+        return f"sent {sent['attachment']} to {sent['to']}"
     if kind == "update_invoice":
         closure.update_invoice(s.erp(), action["invoice"], action["fields"])
         return f"updated {action['invoice']}"
