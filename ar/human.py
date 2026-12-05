@@ -32,7 +32,7 @@ def _facts(action: dict) -> dict:
         return s.confirmation_facts(action)
     if kind == "send_email":
         source = mailbox.load(action.get("reply_to_key") or "") if action.get("reply_to_key") else None
-        return {"contacts": s.contacts_on_file(), "source_email": source, "payment_verified": s.payment_verified(source),
+        return {"contacts": s.contacts_on_file(), "source_email": source,
                 "invoice_customers": s.invoice_customers(f"{action.get('subject', '')}\n{action.get('body', '')}", source)}
     if kind == "apply_payment":
         txn = next((r for r in s.bank_feed() if r["id"] == action.get("bank_txn_id")), None)

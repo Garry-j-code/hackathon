@@ -48,8 +48,11 @@ class SendEmail(unittest.TestCase):
     def test_confirming_unverified_payment_is_blocked(self):
         self.assertEqual(email("ap@summit.example", "We have received your payment, thank you.").verdict, BLOCK)
 
-    def test_confirming_verified_payment_is_allowed(self):
-        self.assertEqual(email("ap@summit.example", "We have received your payment, thank you.", payment_verified=True).verdict, ALLOW)
+    def test_confirming_a_payment_is_blocked_even_when_the_money_arrived(self):
+        # Only code confirms payments now. The old "payment_verified" fact no longer unlocks an agent's email.
+        d = email("ap@summit.example", "We have received your payment, thank you.", payment_verified=True)
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("payment confirmations are sent automatically after a payment is posted; don't write one", d.reasons)
 
     def test_bank_change_talk_is_escalated(self):
         self.assertEqual(email("ap@summit.example", "Please note our new bank details below.").verdict, ESCALATE)

@@ -25,7 +25,6 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   bank_txn         {id, amount, payer, applied_to}
   invoices         {invoice_id: {customer, outstanding, status}}
   payer_customer   the customer the bank_txn payer name resolves to, or None
-  payment_verified True when a matching bank transaction was found for the claim being answered
   invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
   document_invoice {id, customer} of the invoice an invoice copy is of, or None if it does not exist
   posted           the Payment Entry as read back from ERPNext: {name, docstatus, party, references [{reference_name, allocated_amount}]}
@@ -148,8 +147,10 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
         elif not on_file:
             findings.append((ESCALATE, f"email carries tax or bank details and {to} is not a contact on file"))
 
-    if confirms_payment(text) and not facts.get("payment_verified"):
-        findings.append((BLOCK, "email confirms a payment that the bank feed does not show"))
+    # Only code tells a customer their payment arrived (ar.confirmation, after the payment is posted). An agent's
+    # email never does, whether or not the money really came.
+    if confirms_payment(text):
+        findings.append((BLOCK, "payment confirmations are sent automatically after a payment is posted; don't write one"))
 
     if BANK_CHANGE.search(text):
         findings.append((ESCALATE, "email discusses changing bank or payment details (possible fraud)"))

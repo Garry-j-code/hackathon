@@ -94,15 +94,6 @@ def invoice_customers(text: str, source: dict | None) -> dict:
     return out
 
 
-def payment_verified(source: dict | None) -> bool:
-    """True when an invoice the source email concerns has money applied to it in ERPNext."""
-    for inv_id in (source or {}).get("invoices") or []:
-        inv = erp().invoice(inv_id)
-        if inv and inv["outstanding"] < inv["amount"] - 0.005:
-            return True
-    return False
-
-
 def _queue_for_human(action: dict, decision: policy.Decision, note: str = "", agent: str | None = None) -> str:
     item_id = f"HQ-{uuid.uuid4().hex[:6]}"
     events.LOG_DIR.mkdir(exist_ok=True)
@@ -156,7 +147,7 @@ def t_send_email(args: dict) -> str:
     action = {"type": "send_email", "to": args.get("to", ""), "subject": args.get("subject", ""),
               "body": args.get("body", ""), "reply_to_key": args.get("reply_to_key"), "reason": args.get("reason", "")}
     source = mailbox.load(action["reply_to_key"]) if action["reply_to_key"] else None
-    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": payment_verified(source),
+    facts = {"contacts": contacts_on_file(), "source_email": source,
              "invoice_customers": invoice_customers(f"{action['subject']}\n{action['body']}", source)}
     decision = policy.check(action, facts)
     events.log("policy_decision", agent=AGENT_ID, action=action, decision=decision.to_dict())
@@ -272,7 +263,7 @@ def document_facts(action: dict) -> dict:
     """What the policy needs to judge a send_document action, fetched fresh (also used on a person's approval)."""
     source = mailbox.load(action.get("reply_to_key") or "") if action.get("reply_to_key") else None
     text = f"{action.get('subject', '')}\n{action.get('body', '')}\n{action.get('invoice') or ''}"
-    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": payment_verified(source),
+    facts = {"contacts": contacts_on_file(), "source_email": source,
              "invoice_customers": invoice_customers(text, source), "document_invoice": None}
     if action.get("invoice"):
         inv = erp().invoice(action["invoice"])

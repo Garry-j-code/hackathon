@@ -257,15 +257,21 @@ class ToolServer(unittest.TestCase):
             self.call("propose_payment", bank_txn_id="BT-005", allocations=[{"invoice": "INV-1049", "amount": 6980}], reason="claim")
         post.assert_not_called()
 
-    def test_confirming_payment_allowed_only_when_money_applied(self):
+    def test_an_agent_written_confirmation_is_blocked_even_when_money_was_applied(self):
         mailbox.annotate("MAIL-0001", invoices=["INV-1042"])
-        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError):
-            self.call("send_email", to="ap@summit.example", subject="Re", body="We have received your payment.", reply_to_key="MAIL-0001", reason="x")
-        sent.assert_not_called()
+        for outstanding in (22400.0, 0.0):  # before and after the money is applied
+            mcp_server._erp.invoices["INV-1042"]["outstanding"] = outstanding
+            with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError) as ctx:
+                self.call("send_email", to="ap@summit.example", subject="Re", body="We have received your payment.", reply_to_key="MAIL-0001", reason="x")
+            sent.assert_not_called()
+            self.assertIn("sent automatically after a payment is posted", str(ctx.exception))
+
+    def test_a_document_covering_note_that_confirms_a_payment_is_blocked_too(self):
         mcp_server._erp.invoices["INV-1042"]["outstanding"] = 0.0
-        with mock.patch.object(mailbox, "send_email", return_value={"to": "ap@summit.example", "subject": "Re"}) as sent:
-            self.call("send_email", to="ap@summit.example", subject="Re", body="We have received your payment.", reply_to_key="MAIL-0001", reason="x")
-        sent.assert_called_once()
+        with mock.patch.object(documents, "fetch") as fetch, mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError):
+            self.call("send_document", key="MAIL-0001", document="w9", body="Attached is our W-9. Your payment has been applied.", reason="x")
+        fetch.assert_not_called()
+        sent.assert_not_called()
 
     def test_route_to_agent_sends_a_hive_message(self):
         (self.tmp / "hive" / "registry.json").write_text(json.dumps({"agents": {
