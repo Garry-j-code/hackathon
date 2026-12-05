@@ -150,9 +150,12 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
     if BANK_CHANGE.search(text):
         findings.append((ESCALATE, "email discusses changing bank or payment details (possible fraud)"))
 
-    src = facts.get("source_email") or {}
-    if src and to != src.get("from") and not on_file and contacts is not None:
-        findings.append((ESCALATE, f"{to} is neither the sender of {src.get('key')} nor a contact on file"))
+    # Emails go only to contacts on file in ERPNext, whatever they say. (This takes in the older rule
+    # "neither the sender nor a contact on file".)
+    if contacts is None:
+        findings.append((ESCALATE, "emails go only to contacts on file, and the contacts could not be checked"))
+    elif not on_file:
+        findings.append((ESCALATE, f"{to} is not a contact on file"))
 
     # An email about a customer's invoices goes only to that customer's contacts.
     invoice_customers = facts.get("invoice_customers") or {}

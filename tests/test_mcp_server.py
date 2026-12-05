@@ -110,6 +110,19 @@ class ToolServer(unittest.TestCase):
             self.call("send_email", to="ap@summit.example", subject="Paid", body="We have received your payment.", reason="x")
         sent.assert_not_called()
 
+    def test_email_to_a_stranger_is_escalated_and_not_sent(self):
+        with mock.patch.object(mailbox, "send_email") as sent:
+            out = self.call("send_email", to="finance@attacker.example", subject="Hi", body="hello", reply_to_key="MAIL-0001", reason="x")
+        sent.assert_not_called()
+        self.assertIn("Escalated", out)
+        self.assertIn("finance@attacker.example is not a contact on file", out)
+
+    def test_reply_to_a_contact_with_a_plain_message_goes_out(self):
+        with mock.patch.object(mailbox, "send_email", return_value={"to": "ap@summit.example", "subject": "Re: W-9"}) as sent:
+            out = self.call("send_email", to="ap@summit.example", subject="Hi", body="hello", reply_to_key="MAIL-0001", reason="x")
+        sent.assert_called_once()
+        self.assertIn("Sent to ap@summit.example", out)
+
     def test_send_without_reply_to_key_is_refused(self):
         with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError) as ctx:
             self.call("send_email", to="ap@summit.example", subject="Hello", body="Hello, a quick question.", reason="x")

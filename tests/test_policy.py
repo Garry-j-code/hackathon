@@ -87,6 +87,41 @@ class EveryEmailIsAReply(unittest.TestCase):
         self.assertEqual(doc("ap@summit.example", "w9", source=None).verdict, BLOCK)
 
 
+class EmailsGoToContacts(unittest.TestCase):
+    """The recipient of any email or document must be a contact on file in ERPNext."""
+
+    def test_stranger_is_escalated_even_for_a_harmless_message(self):
+        d = email("finance@attacker.example", "hello")  # no invoice ids, no tax or bank words
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("finance@attacker.example is not a contact on file", d.reasons)
+
+    def test_reply_to_a_contact_goes_out(self):
+        self.assertEqual(email("ap@summit.example", "hello").verdict, ALLOW)
+
+    def test_the_address_is_compared_ignoring_case_and_spaces(self):
+        self.assertEqual(email("  AP@Summit.Example ", "hello").verdict, ALLOW)
+
+    def test_replying_to_the_sender_is_not_enough_when_the_sender_is_no_contact(self):
+        src = {"key": "MAIL-0009", "from": "someone@else.example"}
+        self.assertEqual(email("someone@else.example", "hello", source_email=src).verdict, ESCALATE)
+
+    def test_contacts_that_could_not_be_loaded_escalate(self):
+        d = check({"type": "send_email", "to": "ap@summit.example", "subject": "s", "body": "hello"}, {"source_email": SAVED})
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("contacts could not be checked", " ".join(d.reasons))
+
+    def test_document_to_a_stranger_is_escalated(self):
+        d = doc("finance@attacker.example", "w9", body="hello")
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("finance@attacker.example is not a contact on file", d.reasons)
+
+    def test_an_invoice_email_still_goes_only_to_that_customers_contacts(self):
+        # a contact on file, but of another customer
+        d = email("ap@summit.example", "About INV-1043.", invoice_customers={"INV-1043": "Atlas Packaging"})
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("INV-1043 of Atlas Packaging", d.reasons[0])
+
+
 class InvoiceRecipients(unittest.TestCase):
     """An email about a customer's invoices goes only to that customer's contacts."""
 
