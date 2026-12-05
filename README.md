@@ -16,7 +16,7 @@ Gmail inbox ──► mail watcher ──► triage agent ──► resolver age
 
 | Piece | State |
 | --- | --- |
-| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (108 offline tests) |
+| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (122 offline tests) |
 | ERPNext with demo data | Set up by script |
 | AR Triage and AR Resolver agents in Munder Difflin | Running, locked down to our tools |
 | End-to-end runs with real email | Every case in the plan passed: true and false "already paid" claims, one wire across three invoices, short pay (held for a person, approved, posted, customer told), payment already applied elsewhere, impersonation, prompt injection with a bank-detail change |
@@ -40,6 +40,7 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 | `ar/store.py` | MongoDB store: every event, saved email and escalation, for the dashboard. Never blocks the AR flow if MongoDB is down. |
 | `ar/dashboard.py`, `ar/dashboard.html` | Local dashboard at http://127.0.0.1:8765. |
 | `ar/human.py` | A person's approve / reject decisions on the human queue. |
+| `data/mailbox/attachments/` | Files customers attach (PDF, CSV, text, images up to 10 MB, 5 per email), kept so agents can read them; other types are listed but dropped. Gitignored. |
 | `ar/documents.py` | The documents the resolver can send (W-9, insurance certificate, invoice copy), fetched from ERPNext at send time; `seed` uploads the demo copies. |
 | `agents/triage/`, `agents/resolver/` | Each agent's project folder: instructions (`CLAUDE.md`), MCP config (`.mcp.json`), locked-down launch command (`launch-command.txt`) and hire manifest (`hire.json`). |
 | `tests/` | Offline tests for the policy and the tool server (fake ERPNext, no real email). |
@@ -126,6 +127,7 @@ To log in to ERPNext in a browser: user `Administrator` (typed into the "Email" 
 | INV-1048 | Cedar Point Foods | Already paid by BT-005 |
 | INV-1049 | Cedar Point Foods | "We paid", but BT-005 went to INV-1048 |
 | INV-1050 | Summit Chemical | False "already paid": no matching money |
+| INV-1051, INV-1052 | Atlas Packaging | Remittance advice: wire BT-007 (8,050.00) has no invoice numbers in its memo; the PDF Atlas emails (`data/samples/atlas-remittance-demo.pdf`) gives the split |
 
 ### 6. Check everything
 
@@ -253,6 +255,8 @@ Use fake demo data only: both services are third-party clouds.
 | `propose_payment` | no | yes | yes: posts, escalates or blocks |
 | `update_invoice` | no | yes | yes |
 | `send_email` | no | yes | yes: sends, escalates or blocks |
+| `read_attachment` | yes | yes | no (read only; text of a PDF, CSV or text file the sender attached, marked as data) |
+| `file_attachment` | no | yes | yes: files a customer's document on their invoice in ERPNext. Not needed for payments: a posted payment files its email's attachments on the paid invoices automatically |
 | `send_document` | no | yes | yes: attaches `w9`, `insurance_certificate` or `invoice_copy` from ERPNext, or escalates or blocks |
 | `route_to_agent` | yes | no | yes: only to agents on `ROUTABLE_AGENTS` |
 | `escalate_to_human`, `close_card` | yes | yes | no |
@@ -263,6 +267,7 @@ Use fake demo data only: both services are third-party clouds.
 | --- | --- |
 | `send_email` | Tax or bank details only to contacts on file; never confirm a payment the bank feed and ERPNext don't show; talk of changing bank details is escalated; replies to emails flagged suspicious are escalated; sending to someone who is neither the sender nor a contact is escalated |
 | `send_document` | Only `w9`, `insurance_certificate` or `invoice_copy`; never in answer to an email flagged suspicious; only to a contact on file (otherwise escalated); an invoice copy only to a contact of that invoice's customer; the covering note gets every `send_email` rule |
+| `file_attachment` | Only onto an existing invoice of the customer whose contact sent the file; never from an email flagged suspicious; only PDF, CSV, text or image files |
 | `apply_payment` | The bank transaction exists and isn't already applied; allocations are explicit; invoices are open and not over-allocated; one customer; known payer; totals reconcile; short pays are escalated |
 | `update_invoice` | Only `blocker` and `reminders_paused` on an existing invoice |
 | `change_bank_details` | Always escalated |

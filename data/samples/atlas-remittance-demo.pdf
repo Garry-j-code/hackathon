@@ -1,0 +1,50 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 650 >>
+stream
+BT
+/F1 12 Tf
+16 TL
+72 740 Td
+/F1 16 Tf (Remittance advice - Atlas Packaging LLC) Tj T*
+/F1 12 Tf (DEMO COPY - sample data for a hackathon demo, not a real document.) Tj T*
+/F1 12 Tf () Tj T*
+/F1 12 Tf (Payee: Northstar Supply Co.) Tj T*
+/F1 12 Tf (Payment date: 2026-12-04) Tj T*
+/F1 12 Tf (Method: wire transfer, reference 88412) Tj T*
+/F1 12 Tf () Tj T*
+/F1 12 Tf (Invoice      PO        Amount paid) Tj T*
+/F1 12 Tf (INV-1051     AP-318    6,200.00) Tj T*
+/F1 12 Tf (INV-1052     AP-321    1,850.00) Tj T*
+/F1 12 Tf () Tj T*
+/F1 12 Tf (Total paid: 8,050.00) Tj T*
+/F1 12 Tf () Tj T*
+/F1 12 Tf (Questions: Atlas Packaging accounts payable) Tj T*
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000311 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1012
+%%EOF

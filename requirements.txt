@@ -2,3 +2,5 @@
 pymongo>=4.10
 # Optional: per-customer memory for the resolver (README step 9). Needs Python 3.10 to 3.14.
 cognee>=1.6,<2
+# Reading PDF attachments (remittance advice) for read_attachment.
+pypdf>=5

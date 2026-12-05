@@ -235,6 +235,34 @@ class SendDocument(unittest.TestCase):
         self.assertEqual(policy.SENDABLE_DOCUMENTS, set(documents.DOCUMENTS))
 
 
+def file_it(invoice, sender="ap@summit.example", suspicious=False, file_type="application/pdf", contacts=CONTACTS):
+    inv = INVOICES.get(invoice)
+    return check({"type": "file_attachment", "key": "MAIL-0002", "name": "advice.pdf", "file_type": file_type, "invoice": invoice},
+                 {"source_email": {"key": "MAIL-0002", "from": sender, "suspicious": suspicious}, "contacts": contacts,
+                  "document_invoice": {"id": invoice, "customer": inv["customer"]} if inv else None})
+
+
+class FileAttachment(unittest.TestCase):
+    def test_customers_file_on_their_own_invoice_is_allowed(self):
+        self.assertEqual(file_it("INV-1042").verdict, ALLOW)
+
+    def test_file_on_another_customers_invoice_is_blocked(self):
+        self.assertEqual(file_it("INV-1110").verdict, BLOCK)
+
+    def test_file_from_a_stranger_is_blocked(self):
+        self.assertEqual(file_it("INV-1042", sender="someone@else.example").verdict, BLOCK)
+
+    def test_file_from_a_suspicious_email_is_blocked(self):
+        self.assertEqual(file_it("INV-1042", suspicious=True).verdict, BLOCK)
+
+    def test_unknown_invoice_or_type_is_blocked(self):
+        self.assertEqual(file_it("INV-9999").verdict, BLOCK)
+        self.assertEqual(file_it("INV-1042", file_type="application/x-msdownload").verdict, BLOCK)
+
+    def test_contacts_unavailable_escalates(self):
+        self.assertEqual(file_it("INV-1042", contacts=None).verdict, ESCALATE)
+
+
 class OtherActions(unittest.TestCase):
     def test_bank_detail_change_always_escalates(self):
         self.assertEqual(check({"type": "change_bank_details"}).verdict, ESCALATE)
