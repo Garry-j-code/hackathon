@@ -82,7 +82,7 @@ class Decisions(unittest.TestCase):
         self.assertIn("already applied", str(ctx.exception))
         self.assertEqual(self.item("HQ-2")["status"], "open")  # still waiting for a person
 
-    def _approve_payment_with(self, send_verdict):
+    def _approve_payment_with(self, send_verdict, update_fails=None):
         """Approve HQ-2 with closure, ERPNext and the mailbox faked; the send policy verdict is chosen."""
         from ar import closure, mailbox, mcp_server
 
@@ -117,12 +117,25 @@ class Decisions(unittest.TestCase):
              mock.patch.object(mcp_server, "erp", return_value=FakeErp()), \
              mock.patch.object(mcp_server, "HUMAN_QUEUE", self.tmp / "human_queue.jsonl"), mock.patch.object(store, "put_escalation"), \
              mock.patch.object(closure, "post_payment", return_value="ACC-PAY-9"), \
-             mock.patch.object(closure, "update_invoice") as update, \
+             mock.patch.object(closure, "update_invoice", side_effect=update_fails) as update, \
              mock.patch.object(human, "_email_key_for", return_value="MAIL-0019"), \
              mock.patch.object(mailbox, "load", return_value=record), \
              mock.patch.object(mailbox, "send_email") as send:
             out = human.decide("HQ-2", "approve", "Accepted the deduction")
         return out, send, update
+
+    def test_a_failure_after_the_payment_posted_still_closes_the_item(self):
+        """ERPNext fails while updating the blocker, after the payment was posted and the customer told. The item
+        must not go back to open: a second approval would be blocked (the bank line is used) and it could never close."""
+        from ar.erp import ErpError
+        out, send, update = self._approve_payment_with(policy.ALLOW, update_fails=ErpError("PUT Sales Invoice -> HTTP 504"))
+        self.assertEqual(out["status"], "approved")
+        self.assertIn("posted ACC-PAY-9", out["outcome"])
+        self.assertIn("needs a person", out["outcome"])
+        self.assertIn("HTTP 504", out["outcome"])
+        send.assert_called_once()  # the confirmation still went out
+        self.assertEqual(self.item("HQ-2")["status"], "approved")
+        self.assertFalse(self.item("HQ-2").get("last_error"))
 
     def test_approved_payment_is_confirmed_to_the_customer_and_blocker_updated(self):
         out, send, update = self._approve_payment_with(policy.ALLOW)

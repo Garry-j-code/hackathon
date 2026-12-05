@@ -101,8 +101,22 @@ def _carry_out(action: dict, facts: dict) -> str:
     if kind == "apply_payment":
         customer = next(iter({v["customer"] for v in facts["invoices"].values()}))
         pe = closure.post_payment(s.erp(), facts["bank_txn"], customer, action["allocations"])
-        filed = s.file_email_attachments(_email_key_for(action), [a["invoice"] for a in action["allocations"]], agent="dashboard")
-        return f"posted {pe}; " + _notify_payment_applied(action, pe, facts) + (f"; remittance {filed}" if filed else "")
+        # The payment is posted and cannot be undone. From here on a failure must not reopen the item (a second
+        # approval would be blocked as a reused bank line and the item could never close): note it in the outcome.
+        done = [f"posted {pe}"]
+        try:
+            filed = s.file_email_attachments(_email_key_for(action), [a["invoice"] for a in action["allocations"]], agent="dashboard")
+            if filed:
+                done.append(f"remittance {filed}")
+        except Exception as exc:
+            events.log("approval_step_failed", step="file_remittance", payment_entry=pe, error=f"{type(exc).__name__}: {exc}")
+            done.append(f"remittance not filed: {exc}")
+        try:
+            done.append(_notify_payment_applied(action, pe, facts))
+        except Exception as exc:
+            events.log("approval_step_failed", step="confirm_and_update_invoices", payment_entry=pe, error=f"{type(exc).__name__}: {exc}")
+            done.append(f"payment posted, but the follow-up failed and needs a person: {exc}")
+        return "; ".join(done)
     if kind == "send_email":
         sent = mailbox.send_email(action["to"], action["subject"], action["body"], action.get("reply_to_key"))
         return f"sent to {sent['to']}"
