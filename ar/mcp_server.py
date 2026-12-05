@@ -14,6 +14,7 @@ cards and report back.
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -57,6 +58,18 @@ def contacts_on_file() -> dict | None:
     except (ErpError, OSError) as exc:
         events.log("facts_unavailable", fact="contacts", error=str(exc))
         return None
+
+
+def max_auto_payment() -> float:
+    """AR_MAX_AUTO_PAYMENT: the largest bank line posted without a person (default 25000). The policy gets it as a fact."""
+    raw = (config.get("AR_MAX_AUTO_PAYMENT") or "25000").strip()
+    try:
+        limit = float(raw)
+    except ValueError:
+        limit = float("nan")
+    if not math.isfinite(limit) or limit < 0:
+        raise ToolError(f"AR_MAX_AUTO_PAYMENT must be a number of zero or more (got {raw!r}); fix it in .env")
+    return limit
 
 
 def payer_customer(payer: str) -> str | None:
@@ -455,7 +468,7 @@ def t_propose_payment(args: dict) -> str:
             invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
     facts = {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
              "invoices": invoices, "payer_customer": txn and txn["payer_customer"],
-             "source_email": mailbox.load(args["key"]) if args.get("key") else None}
+             "source_email": mailbox.load(args["key"]) if args.get("key") else None, "max_auto_payment": max_auto_payment()}
     try:
         _decide(action, facts, note=str(args.get("reason", "")))
     except _Escalated as esc:

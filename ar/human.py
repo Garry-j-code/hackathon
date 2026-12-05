@@ -41,8 +41,12 @@ def _facts(action: dict) -> dict:
             inv = s.erp().invoice(a["invoice"])
             if inv:
                 invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
+        try:
+            limit = s.max_auto_payment()
+        except s.ToolError as exc:
+            raise DecisionError(str(exc)) from None
         return {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
-                "invoices": invoices, "payer_customer": txn and txn["payer_customer"]}
+                "invoices": invoices, "payer_customer": txn and txn["payer_customer"], "max_auto_payment": limit}
     if kind == "update_invoice":
         inv = s.erp().invoice(action.get("invoice", ""))
         return {"invoices": {action["invoice"]: {"customer": inv["customer"], "outstanding": inv["outstanding"],

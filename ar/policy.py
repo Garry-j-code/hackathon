@@ -27,6 +27,7 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   payer_customer   the customer the bank_txn payer name resolves to, or None
   invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
   document_invoice {id, customer} of the invoice an invoice copy is of, or None if it does not exist
+  max_auto_payment the largest bank line posted without a person (AR_MAX_AUTO_PAYMENT); no fact means no limit check
   posted           the Payment Entry as read back from ERPNext: {name, docstatus, party, references [{reference_name, allocated_amount}]}
 """
 
@@ -318,6 +319,10 @@ def _apply_payment(action: dict, facts: dict) -> list[tuple[str, str]]:
         findings.append((BLOCK, f"payer belongs to {payer}, invoices belong to {sorted(customers)}"))
 
     amount = float(txn.get("amount", 0))
+    # A large payment waits for a person, however clean it looks. This only adds an escalation: every block above still wins.
+    limit = facts.get("max_auto_payment")
+    if limit is not None and amount - float(limit) > CENT:
+        findings.append((ESCALATE, f"payment of {amount:,.2f} is above the {float(limit):,.2f} limit for automatic posting"))
     if abs(total - amount) > CENT:
         findings.append((ESCALATE, f"allocations total {total:.2f} but the transaction is {amount:.2f}"))
     else:

@@ -240,6 +240,32 @@ class ToolServer(unittest.TestCase):
         self.assertIn("Confirmation not sent: smtp is down", out)
         self.assertEqual(len(self.logged("payment_confirmation_failed")), 1)
 
+    def test_the_demo_payment_posts_by_itself_with_the_default_limit(self):
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": ""}):  # blank means the default
+            self.assertEqual(mcp_server.max_auto_payment(), 25000.0)
+            with self.posting() as post:
+                out = self.propose()  # BT-001, 22,400.00
+        post.assert_called_once()
+        self.assertIn("posted as ACC-PAY-0001", out)
+
+    def test_a_payment_above_the_configured_limit_is_escalated_not_posted(self):
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "20000"}), self.posting() as post:
+            out = self.propose()  # BT-001 is 22,400.00
+        post.assert_not_called()
+        self.assertIn("Escalated", out)
+        self.assertIn("payment of 22,400.00 is above the 20,000.00 limit for automatic posting", out)
+
+    def test_a_payment_just_under_the_configured_limit_posts(self):
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "22400.01"}), self.posting() as post:
+            self.propose()
+        post.assert_called_once()
+
+    def test_a_bad_limit_setting_is_refused_with_a_clear_message(self):
+        for bad in ("lots", "nan", "inf", "-5"):
+            with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": bad}), self.assertRaises(mcp_server.ToolError) as ctx:
+                mcp_server.max_auto_payment()
+            self.assertIn("AR_MAX_AUTO_PAYMENT", str(ctx.exception))
+
     def test_split_wire_is_posted_with_explicit_allocations(self):
         allocs = [{"invoice": "INV-1043", "amount": 4000}, {"invoice": "INV-1044", "amount": 3500}, {"invoice": "INV-1045", "amount": 2500}]
         with mock.patch.object(closure, "post_payment", return_value="ACC-PAY-0002") as post:

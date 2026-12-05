@@ -308,6 +308,52 @@ class PaymentConfirmation(unittest.TestCase):
         self.assertEqual(confirm("someone@else.example", posted={**POSTED, "docstatus": 0}).verdict, BLOCK)
 
 
+def pay_large(amount, limit=25000.0, applied_to=None, payer_customer="Summit Chemical"):
+    """One bank line paying exactly one open invoice of the same size, so only the limit can object."""
+    txn = {"id": "BT-077", "amount": amount, "payer": "SUMMIT CHEM CO", "applied_to": applied_to}
+    facts = {"bank_txn": txn, "payer_customer": payer_customer,
+             "invoices": {"INV-BIG": {"customer": "Summit Chemical", "outstanding": amount, "status": "open"}}}
+    if limit is not None:
+        facts["max_auto_payment"] = limit
+    return check({"type": "apply_payment", "bank_txn_id": "BT-077", "allocations": [{"invoice": "INV-BIG", "amount": amount}]}, facts)
+
+
+class PaymentLimit(unittest.TestCase):
+    """A bank line above AR_MAX_AUTO_PAYMENT waits for a person."""
+
+    def test_just_under_the_limit_posts(self):
+        self.assertEqual(pay_large(24999.99).verdict, ALLOW)
+
+    def test_exactly_at_the_limit_posts(self):
+        self.assertEqual(pay_large(25000.00).verdict, ALLOW)
+
+    def test_just_over_the_limit_is_escalated(self):
+        d = pay_large(25000.01)
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("payment of 25,000.01 is above the 25,000.00 limit for automatic posting", d.reasons)
+
+    def test_the_reason_names_both_amounts(self):
+        self.assertEqual(pay_large(30000.00).reasons, ["payment of 30,000.00 is above the 25,000.00 limit for automatic posting"])
+
+    def test_a_raised_limit_lets_a_large_payment_through(self):
+        self.assertEqual(pay_large(30000.00, limit=50000.0).verdict, ALLOW)
+
+    def test_over_the_limit_and_already_used_is_still_blocked(self):
+        self.assertEqual(pay_large(30000.00, applied_to="INV-0999").verdict, BLOCK)
+
+    def test_over_the_limit_and_from_another_customer_is_still_blocked(self):
+        self.assertEqual(pay_large(30000.00, payer_customer="Atlas Packaging").verdict, BLOCK)
+
+    def test_the_demo_payment_still_posts_with_the_default_limit(self):
+        txn = {"id": "BT-001", "amount": 22400.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
+        d = check({"type": "apply_payment", "bank_txn_id": "BT-001", "allocations": [{"invoice": "INV-1042", "amount": 22400.00}]},
+                  {"bank_txn": txn, "invoices": INVOICES, "payer_customer": "Summit Chemical", "max_auto_payment": 25000.0})
+        self.assertEqual(d.verdict, ALLOW)
+
+    def test_without_the_fact_there_is_no_limit_check(self):
+        self.assertEqual(pay_large(30000.00, limit=None).verdict, ALLOW)  # callers (the tool server, the dashboard) always pass it
+
+
 class RouteEmail(unittest.TestCase):
     def route(self, to, src={"key": "MAIL-0001", "label": "payment_claim"}, me="AR Triage"):
         return check({"type": "route_email", "key": "MAIL-0001", "to_agent": to, "from_agent": me}, {"source_email": src})

@@ -178,6 +178,34 @@ class Decisions(unittest.TestCase):
         self.assertIn("every email must answer a saved customer email", str(ctx.exception))
         self.assertEqual(self.item("HQ-4")["status"], "open")
 
+    def test_a_person_can_approve_a_payment_above_the_limit(self):
+        txn = {"id": "BT-077", "amount": 30000.0, "date": "2026-12-01", "payer": "SUMMIT CHEM CO", "applied_to": None}
+        facts = {"bank_txn": txn, "payer_customer": "Summit Chemical", "max_auto_payment": 25000.0,
+                 "invoices": {"INV-BIG": {"customer": "Summit Chemical", "outstanding": 30000.0, "status": "Unpaid"}}}
+        self.db.human_queue.docs["HQ-6"] = {"id": "HQ-6", "status": "open", "ts": "2026-12-05T03:14:26+00:00",
+                                            "reasons": ["payment of 30,000.00 is above the 25,000.00 limit for automatic posting"],
+                                            "action": {"type": "apply_payment", "bank_txn_id": "BT-077",
+                                                       "allocations": [{"invoice": "INV-BIG", "amount": 30000.0}]}}
+        # the real policy: the limit only escalates, so a person's approval carries the payment out
+        with mock.patch.object(human, "_facts", return_value=facts), \
+             mock.patch.object(human, "_carry_out", return_value="posted ACC-PAY-7") as carry:
+            out = human.decide("HQ-6", "approve", "Checked the wire with the bank")
+        carry.assert_called_once()
+        self.assertEqual((out["status"], out["outcome"]), ("approved", "posted ACC-PAY-7"))
+
+    def test_the_facts_for_a_payment_include_the_limit(self):
+        from ar import mcp_server
+        txn = {"id": "BT-001", "amount": 22400.0, "applied_to": [], "payer_customer": "Summit Chemical"}
+        inv = {"id": "INV-1042", "customer": "Summit Chemical", "amount": 22400.0, "outstanding": 22400.0, "status": "Overdue"}
+        action = {"type": "apply_payment", "bank_txn_id": "BT-001", "allocations": [{"invoice": "INV-1042", "amount": 22400.0}]}
+        erp = mock.Mock(invoice=mock.Mock(return_value=inv))
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "12345"}), mock.patch.object(mcp_server, "bank_feed", return_value=[txn]), \
+             mock.patch.object(mcp_server, "erp", return_value=erp):
+            self.assertEqual(human._facts(action)["max_auto_payment"], 12345.0)
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "lots"}), mock.patch.object(mcp_server, "bank_feed", return_value=[txn]), \
+             mock.patch.object(mcp_server, "erp", return_value=erp), self.assertRaises(human.DecisionError):
+            human._facts(action)
+
     def test_rejected_action_is_not_carried_out(self):
         with mock.patch.object(human, "_carry_out") as carry:
             out = human.decide("HQ-2", "reject", "Not acceptable")
