@@ -11,6 +11,7 @@ returns a Decision. It never sends, posts or writes anything itself.
 Actions (dicts with a "type"):
   send_email       to, subject, body, reply_to_key?
   send_document    to, document (w9 | insurance_certificate | invoice_copy), invoice?, subject, body, reply_to_key?
+  file_attachment  key, name, file_type, invoice   (attach a file a customer emailed to their invoice in ERPNext)
   apply_payment    bank_txn_id, allocations [{invoice, amount}]
   update_invoice   invoice, fields {blocker?, reminders_paused?}
   change_bank_details   (any request to change where a customer pays us, or where we pay them)
@@ -71,6 +72,8 @@ INVOICE_FIELDS = {"blocker", "reminders_paused"}
 # insurance details; an invoice copy carries one customer's invoice.
 COMPANY_DOCUMENTS = {"w9", "insurance_certificate"}
 SENDABLE_DOCUMENTS = COMPANY_DOCUMENTS | {"invoice_copy"}
+# Customer files (a remittance advice, a signed delivery note) that may be attached to their invoice in ERPNext.
+FILEABLE_TYPES = {"application/pdf", "text/csv", "text/plain", "image/png", "image/jpeg"}
 # Agents an email may be handed to (Munder Difflin display names). Add an agent here when it joins.
 ROUTABLE_AGENTS = {"AR Resolver"}
 
@@ -103,6 +106,7 @@ def check(action: dict, facts: dict | None = None) -> Decision:
     rules = {
         "send_email": _send_email,
         "send_document": _send_document,
+        "file_attachment": _file_attachment,
         "apply_payment": _apply_payment,
         "update_invoice": _update_invoice,
         "change_bank_details": _change_bank_details,
@@ -188,6 +192,29 @@ def _send_document(action: dict, facts: dict) -> list[tuple[str, str]]:
         elif recipient_customer is not None and inv.get("customer") != recipient_customer:
             findings.append((BLOCK, f"{inv.get('id')} belongs to {inv.get('customer')}, but {to} is a contact of {recipient_customer}"))
     return findings
+
+
+def _file_attachment(action: dict, facts: dict) -> list[tuple[str, str]]:
+    """Attach a file a customer sent to one of their invoices in ERPNext. Only a contact of that invoice's
+    customer can put a file on it, and never from an email flagged suspicious."""
+    src = facts.get("source_email") or {}
+    if not src:
+        return [(BLOCK, f"no saved email {action.get('key')!r}")]
+    if src.get("suspicious"):
+        return [(BLOCK, f"files from {src.get('key')}, flagged suspicious by triage, are never filed in ERPNext")]
+    inv = facts.get("document_invoice")
+    if inv is None:
+        return [(BLOCK, f"invoice {action.get('invoice')!r} does not exist")]
+    contacts = facts.get("contacts")
+    if contacts is None:
+        return [(ESCALATE, "the sender's contact status could not be checked")]
+    sender_customer = contacts.get((src.get("from") or "").lower())
+    if sender_customer != inv.get("customer"):
+        who = f"a contact of {sender_customer}" if sender_customer else "not a contact on file"
+        return [(BLOCK, f"{inv.get('id')} belongs to {inv.get('customer')}, but the sender {src.get('from')} is {who}")]
+    if action.get("file_type") not in FILEABLE_TYPES:
+        return [(BLOCK, f"only {sorted(FILEABLE_TYPES)} files are filed (got {action.get('file_type')!r})")]
+    return []
 
 
 def _apply_payment(action: dict, facts: dict) -> list[tuple[str, str]]:
