@@ -224,5 +224,25 @@ class Decisions(unittest.TestCase):
         self.assertIn('"key": "MAIL-0008"', logged)
 
 
+class DashboardPage(unittest.TestCase):
+    """ar/dashboard.html keeps its own copy of what a person can approve; it must not drift from ar.human."""
+
+    PAGE = (Path(human.__file__).with_name("dashboard.html")).read_text(encoding="utf-8")
+
+    def test_the_page_and_human_agree_on_which_actions_are_executable(self):
+        import re
+        listed = re.search(r"const EXECUTABLE = new Set\(\[(.*?)\]\)", self.PAGE).group(1)
+        self.assertEqual(set(re.findall(r'"(\w+)"', listed)), human.EXECUTABLE)
+
+    def test_approve_and_reject_buttons_are_drawn_only_for_open_items(self):
+        # the buttons live in the map over `waiting`, and `waiting` is exactly the open items
+        self.assertIn('const waiting = items.filter((q) => q.status === "open");', self.PAGE)
+        self.assertEqual(self.PAGE.count('data-verdict="approve"'), 1)
+        self.assertEqual(self.PAGE.count('data-verdict="reject"'), 1)
+        buttons_at, rows_at = self.PAGE.index('data-verdict="approve"'), self.PAGE.index("const rows = waiting.map")
+        decided_at = self.PAGE.index("const past = decided.length")
+        self.assertTrue(rows_at < buttons_at < decided_at)  # inside the rows built from `waiting`, before the decided list
+
+
 if __name__ == "__main__":
     unittest.main()
