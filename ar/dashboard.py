@@ -24,8 +24,9 @@ from .erp import Erp, ErpError
 
 HOST, PORT = "127.0.0.1", int(config.get("AR_DASHBOARD_PORT", "8765"))
 PAGE = Path(__file__).with_name("dashboard.html")
-ACTIONS = {"send_email": "Send email", "apply_payment": "Apply payment", "update_invoice": "Update invoice",
+ACTIONS = {"send_email": "Send email", "send_document": "Send document", "apply_payment": "Apply payment", "update_invoice": "Update invoice",
            "route_email": "Route email", "change_bank_details": "Change bank details"}
+DOCUMENT_TITLES = {"w9": "W-9", "insurance_certificate": "insurance certificate", "invoice_copy": "invoice copy"}
 
 
 def _agent(e: dict) -> str:
@@ -64,6 +65,9 @@ def step(e: dict) -> dict | None:
         elif a.get("type") == "send_email":
             what += f" to {a.get('to')}"
             s["body"] = a.get("body") or ""
+        elif a.get("type") == "send_document":
+            what += f" {DOCUMENT_TITLES.get(a.get('document'), a.get('document'))}" + (f" of {a['invoice']}" if a.get("invoice") else "") + f" to {a.get('to')}"
+            s["body"] = a.get("body") or ""
         elif a.get("type") == "route_email":
             what += f" to {a.get('to_agent')}"
         s.update(text=f"Policy check: {what}", verdict=d.get("verdict"), detail="; ".join(d.get("reasons") or []),
@@ -75,7 +79,8 @@ def step(e: dict) -> dict | None:
         s.update(text=f"{e.get('invoice')} updated in ERPNext",
                  detail=", ".join(f"{f}={v!r}" for f, v in (e.get("fields") or {}).items()))
     elif k == "mail_sent":
-        s.update(text=f"Reply sent to {e.get('to')}", detail=e.get("subject") or "", tone="good")
+        s.update(text=f"Reply sent to {e.get('to')}" + (f" with {e['attachment']} attached" if e.get("attachment") else ""),
+                 detail=e.get("subject") or "", tone="good")
     elif k == "escalated":
         s.update(text=f"Escalated to a person ({e.get('item')})", detail=e.get("summary") or "", tone="warn")
     elif k == "card_closed":

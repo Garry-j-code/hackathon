@@ -10,6 +10,7 @@ returns a Decision. It never sends, posts or writes anything itself.
 
 Actions (dicts with a "type"):
   send_email       to, subject, body, reply_to_key?
+  send_document    to, document (w9 | insurance_certificate | invoice_copy), invoice?, subject, body, reply_to_key?
   apply_payment    bank_txn_id, allocations [{invoice, amount}]
   update_invoice   invoice, fields {blocker?, reminders_paused?}
   change_bank_details   (any request to change where a customer pays us, or where we pay them)
@@ -23,6 +24,7 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   payer_customer   the customer the bank_txn payer name resolves to, or None
   payment_verified True when a matching bank transaction was found for the claim being answered
   invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
+  document_invoice {id, customer} of the invoice an invoice copy is of, or None if it does not exist
 """
 
 import re
@@ -65,6 +67,10 @@ BANK_CHANGE = re.compile(
     re.IGNORECASE,
 )
 INVOICE_FIELDS = {"blocker", "reminders_paused"}
+# Documents that may be sent (ar.documents fetches them from ERPNext). Company documents carry our tax or
+# insurance details; an invoice copy carries one customer's invoice.
+COMPANY_DOCUMENTS = {"w9", "insurance_certificate"}
+SENDABLE_DOCUMENTS = COMPANY_DOCUMENTS | {"invoice_copy"}
 # Agents an email may be handed to (Munder Difflin display names). Add an agent here when it joins.
 ROUTABLE_AGENTS = {"AR Resolver"}
 
@@ -96,6 +102,7 @@ def check(action: dict, facts: dict | None = None) -> Decision:
     kind = action.get("type")
     rules = {
         "send_email": _send_email,
+        "send_document": _send_document,
         "apply_payment": _apply_payment,
         "update_invoice": _update_invoice,
         "change_bank_details": _change_bank_details,
@@ -151,6 +158,35 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
                 whose = f"a contact of {recipient_customer}" if recipient_customer else "not a contact on file"
                 findings.append((ESCALATE, f"email concerns {invoices} of {', '.join(others)}, but {to} is {whose}"))
 
+    return findings
+
+
+def _send_document(action: dict, facts: dict) -> list[tuple[str, str]]:
+    """A document attached to an email. The covering email gets every send_email rule; the document itself
+    goes only to a contact on file, never in answer to a suspicious email, and an invoice copy only to a
+    contact of that invoice's customer."""
+    document = action.get("document")
+    if document not in SENDABLE_DOCUMENTS:
+        return [(BLOCK, f"{document!r} is not a document we send ({sorted(SENDABLE_DOCUMENTS)})")]
+    src = facts.get("source_email") or {}
+    if src.get("suspicious"):
+        return [(BLOCK, f"documents are never sent in answer to {src.get('key', 'an email')}, flagged suspicious by triage")]
+
+    findings = _send_email(action, facts)
+    to = (action.get("to") or "").strip().lower()
+    contacts = facts.get("contacts")
+    if contacts is None:
+        return findings + [(ESCALATE, "documents go only to contacts on file, and the contacts could not be checked")]
+    recipient_customer = contacts.get(to)
+    if recipient_customer is None:
+        findings.append((ESCALATE, f"documents go only to contacts on file; {to} is not one"))
+
+    if document == "invoice_copy":
+        inv = facts.get("document_invoice")
+        if not action.get("invoice") or inv is None:
+            findings.append((BLOCK, f"invoice copy needs an existing invoice (got {action.get('invoice')!r})"))
+        elif recipient_customer is not None and inv.get("customer") != recipient_customer:
+            findings.append((BLOCK, f"{inv.get('id')} belongs to {inv.get('customer')}, but {to} is a contact of {recipient_customer}"))
     return findings
 
 

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ar import closure, events, mailbox, mcp_server
+from ar import closure, documents, events, mailbox, mcp_server
 
 
 class FakeErp:
@@ -187,6 +187,66 @@ class ToolServer(unittest.TestCase):
         sent.assert_not_called()
         self.assertIn("Escalated", out)
         self.assertIn("INV-1046 of Harbor Freight Logistics", out)
+
+    def test_document_to_contact_is_fetched_and_sent_in_thread(self):
+        pdf = documents.make_pdf(["W-9 (sample)"])
+        with mock.patch.object(documents, "fetch", return_value=("northstar-w9-demo.pdf", pdf)) as fetch, \
+             mock.patch.object(mailbox, "send_email", return_value={"to": "ap@summit.example", "subject": "Re: W-9 needed for INV-1042",
+                                                                     "attachment": "northstar-w9-demo.pdf"}) as send:
+            out = self.call("send_document", key="MAIL-0001", document="w9", body="Our W-9 is attached.", reason="customer asked")
+        fetch.assert_called_once()
+        to, subject, body, reply_to = send.call_args.args
+        self.assertEqual((to, reply_to), ("ap@summit.example", "MAIL-0001"))
+        self.assertEqual(send.call_args.kwargs["attachment"], ("northstar-w9-demo.pdf", pdf))
+        self.assertIn("Sent W-9", out)
+
+    def test_document_to_stranger_is_escalated_and_never_fetched(self):
+        with mock.patch.object(documents, "fetch") as fetch, mock.patch.object(mailbox, "send_email") as send:
+            out = self.call("send_document", key="MAIL-0001", document="w9", to="other@evil.example", body="Attached.", reason="r")
+        fetch.assert_not_called()
+        send.assert_not_called()
+        self.assertIn("Escalated", out)
+
+    def test_invoice_copy_of_another_customers_invoice_is_blocked(self):
+        with mock.patch.object(documents, "fetch") as fetch, self.assertRaises(mcp_server.ToolError):
+            self.call("send_document", key="MAIL-0001", document="invoice_copy", invoice="INV-1046", body="Attached.", reason="r")
+        fetch.assert_not_called()
+
+    def test_attachment_is_a_pdf_part_of_the_threaded_reply(self):
+        sent = {}
+        class FakeSMTP:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def login(self, *a): pass
+            def send_message(self, msg): sent["msg"] = msg
+        pdf = documents.make_pdf(["Invoice INV-1042"])
+        with mock.patch.object(mailbox.smtplib, "SMTP_SSL", FakeSMTP), \
+             mock.patch.dict("os.environ", {"AR_MAIL_ADDRESS": "desk@example.com", "AR_MAIL_APP_PASSWORD": "x"}):
+            out = mailbox.send_email("ap@summit.example", "x", "Attached.", reply_to_key="MAIL-0001", attachment=("INV-1042.pdf", pdf))
+        parts = list(sent["msg"].iter_attachments())
+        self.assertEqual([(p.get_filename(), p.get_content_type()) for p in parts], [("INV-1042.pdf", "application/pdf")])
+        self.assertEqual(parts[0].get_content(), pdf)
+        self.assertEqual(out["attachment"], "INV-1042.pdf")
+        self.assertEqual(mailbox.load("MAIL-0001")["replies"][-1]["attachment"], "INV-1042.pdf")
+
+    def test_only_pdfs_can_be_attached(self):
+        for bad in (("notes.txt", b"%PDF-1.4"), ("x.pdf", b"MZ not a pdf"), ("../x.pdf", b"%PDF-1.4")):
+            with self.assertRaises(mailbox.MailError):
+                mailbox.send_email("ap@summit.example", "x", "body", attachment=bad)
+
+    def test_demo_pdf_is_a_valid_pdf_marked_as_demo(self):
+        pdf = documents.make_pdf(documents.DEMO_FILES["w9"])
+        self.assertTrue(pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF"))
+        self.assertIn(b"DEMO COPY", pdf)
+        xref = int(pdf.rsplit(b"startxref", 1)[1].split()[0])
+        self.assertTrue(pdf[xref:].startswith(b"xref"))
+
+    def test_launch_commands_allow_exactly_the_roles_tools(self):
+        for role, folder in (("triage", "triage"), ("resolver", "resolver")):
+            line = (Path(mcp_server.__file__).parents[1] / "agents" / folder / "launch-command.txt").read_text()
+            allowed = line.split("--allowedTools=")[1].split()[0].split(",")
+            self.assertEqual(sorted(a.removeprefix("mcp__ar-tools__") for a in allowed), sorted(mcp_server.ROLES[role]), role)
 
     def test_close_card(self):
         self.call("close_card", card_id="HAG-1", status="done", result="Sent W-9")

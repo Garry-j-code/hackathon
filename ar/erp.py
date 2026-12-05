@@ -9,6 +9,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 from . import config
 
@@ -82,6 +83,31 @@ class Erp:
 
     def call(self, method: str, **kwargs):
         return self._request("POST", f"/api/method/{method}", body=kwargs)
+
+    def download(self, path: str, params: dict | None = None) -> tuple[bytes, str]:
+        """Raw bytes and content type of a file or method response (a private file, a print PDF)."""
+        url = self.base + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        try:
+            with self.opener.open(urllib.request.Request(url, headers=self.headers), timeout=120) as r:
+                return r.read(), r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as exc:
+            raise ErpError(f"GET {path} -> HTTP {exc.code}") from None
+
+    def upload_file(self, file_name: str, content: bytes, doctype: str, docname: str, private: bool = True) -> dict:
+        """Attach a file to a document (multipart upload to Frappe's upload_file). Returns the File record."""
+        boundary = "ar" + uuid.uuid4().hex
+        fields = {"doctype": doctype, "docname": docname, "is_private": "1" if private else "0", "file_name": file_name}
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items()]
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{file_name}"\r\n'
+                     f"Content-Type: application/pdf\r\n\r\n".encode() + content + b"\r\n")
+        body = b"".join(parts) + f"--{boundary}--\r\n".encode()
+        headers = dict(self.headers, **{"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        req = urllib.request.Request(self.base + "/api/method/upload_file", data=body, method="POST", headers=headers)
+        try:
+            with self.opener.open(req, timeout=120) as r:
+                return json.loads(r.read() or b"{}").get("message", {})
+        except urllib.error.HTTPError as exc:
+            raise ErpError(f"upload {file_name} -> HTTP {exc.code}: {exc.read()[:300]!r}") from None
 
     # --- AR views -----------------------------------------------------------------------------------
 

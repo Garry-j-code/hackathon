@@ -148,13 +148,15 @@ function renderMails(lines) {
   }));
 }
 
-const EXECUTABLE = new Set(["apply_payment", "send_email", "update_invoice"]);
+const EXECUTABLE = new Set(["apply_payment", "send_email", "send_document", "update_invoice"]);
+const DOC_TITLES = {w9: "W-9", insurance_certificate: "insurance certificate", invoice_copy: "invoice copy"};
 const drafts = {};          // note text per item, kept across refreshes
 let busy = null;            // item id being decided
 
 function describe(a) {
   if (a.type === "apply_payment") return `Apply ${a.bank_txn_id}: ` + (a.allocations || []).map((x) => `${x.invoice} ${money(x.amount)}`).join(", ");
   if (a.type === "send_email") return `Send email to ${a.to}: ${a.subject}`;
+  if (a.type === "send_document") return `Send ${DOC_TITLES[a.document] || a.document}${a.invoice ? " of " + a.invoice : ""} to ${a.to}: ${a.subject}`;
   if (a.type === "update_invoice") return `Update ${a.invoice}: ` + Object.entries(a.fields || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ");
   return a.key ? `About ${a.key}` : "";
 }

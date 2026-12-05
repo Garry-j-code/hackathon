@@ -302,14 +302,24 @@ def reply_subject(original: dict) -> str:
 
 
 
-def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None) -> dict:
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+
+
+def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None,
+               attachment: tuple[str, bytes] | None = None) -> dict:
     """Send one email. Only the MCP server calls this, and only after ar.policy allowed the send.
-    With reply_to_key it threads under that saved email."""
+    With reply_to_key it threads under that saved email. attachment = (file name, PDF bytes), at most one."""
     recipient = parseaddr(to or "")[1].lower()
     if not ADDRESS.match(recipient):
         raise MailError(f"{to!r} is not an email address")
     if not (subject or "").strip() or not (body or "").strip():
         raise MailError("subject and body are required")
+    if attachment:
+        file_name, data = attachment
+        if not re.fullmatch(r"[\w.-]{1,80}\.pdf", file_name or "") or not data.startswith(b"%PDF-"):
+            raise MailError("only one PDF file can be attached")
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise MailError(f"attachment is over {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB")
     original = load(reply_to_key) if reply_to_key else None
     if reply_to_key and original is None:
         raise MailError(f"no saved email {reply_to_key}")
@@ -322,13 +332,18 @@ def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None
     if original and original.get("message_id"):
         msg["In-Reply-To"] = msg["References"] = original["message_id"]
     msg.set_content(body)
+    if attachment:
+        msg.add_attachment(attachment[1], maintype="application", subtype="pdf", filename=attachment[0])
     with smtplib.SMTP_SSL(config.get("AR_MAIL_SMTP_HOST", "smtp.gmail.com"), 465, context=ssl.create_default_context(), timeout=NET_TIMEOUT) as smtp:
         smtp.login(sender, config.get("AR_MAIL_APP_PASSWORD", required=True))
         smtp.send_message(msg)
     sent = {"to": recipient, "subject": msg["Subject"], "message_id": msg["Message-ID"], "reply_to": reply_to_key}
+    if attachment:
+        sent["attachment"] = attachment[0]
     events.log("mail_sent", **sent)
     if original:
-        original.setdefault("replies", []).append({"to": recipient, "message_id": msg["Message-ID"], "body": body})
+        original.setdefault("replies", []).append({"to": recipient, "message_id": msg["Message-ID"], "body": body,
+                                                   **({"attachment": attachment[0]} if attachment else {})})
         _save(original)
     return sent
 
