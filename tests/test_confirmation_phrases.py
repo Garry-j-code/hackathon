@@ -49,6 +49,12 @@ MUST_BE_CAUGHT = [
     "All good: your payment is applied.",
     "Good news! Your payment was posted this morning.",
     "We could not find INV-1050. Your payment has been applied to INV-1042.",
+    # a condition word that starts a statement about the past, not a condition
+    "After review your payment was applied to INV-1047.",
+    "When we checked this morning your payment was received in full.",
+    # plural invoices
+    "INV-1043, INV-1044 and INV-1045 are fully settled, with 0.00 outstanding.",
+    "Both invoices have been paid.",
     # inside a longer message
     "Hello,\n\nThanks for getting in touch. Payment received and applied to INV-1042.\n\nRegards",
 ]
@@ -78,6 +84,11 @@ MUST_PASS = [
     "Thank you for your email about the payment.",
     "The dispute over INV-1049 is being reviewed and the invoice stays open.",
     "Please confirm the date of your transfer.",
+    # conditions about the future, wherever the condition sits in the sentence
+    "We will update INV-1047 once your payment is received.",
+    "As soon as the wire is received, we will close the invoice.",
+    "If your payment is received by Friday, the invoice will show as paid.",
+    "The invoices are not paid yet.",
 ]
 
 

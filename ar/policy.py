@@ -49,7 +49,7 @@ _MONEY = r"(payment|wire|transfer|remittance|funds|deposit|check|cheque)"
 CONFIRMS_PAYMENT = [re.compile(p, re.IGNORECASE) for p in (
     rf"\b(received|got|applied|recorded|posted|credited|processed)\s+(your|the|a|this|that)?\s*(\$?[\d,]+(\.\d+)?\s+)?{_MONEY}",
     rf"\b{_MONEY}\s+(has|have|was|were|is)\s+(been\s+)?(now\s+)?(received|applied|recorded|posted|credited|processed)",
-    r"\b(invoice|account|balance|INV-\d+)\s+(is|has\s+been|was)\s+(now\s+)?(fully\s+)?(paid|settled|cleared)\b",
+    r"\b(invoices?|accounts?|balances?|INV-\d+)\s+(is|are|has\s+been|have\s+been|was|were)\s+(now\s+)?(fully\s+)?(paid|settled|cleared)\b",
     r"\bmarked\s+(as\s+)?(paid|settled)\b",
     r"\bpaid\s+in\s+full\b",
     rf"\b{_MONEY}\s+(received|applied|recorded|posted|credited|processed|cleared|settled)\b",  # "Payment received."
@@ -59,19 +59,28 @@ CONFIRMS_PAYMENT = [re.compile(p, re.IGNORECASE) for p in (
     # "Thank you for your payment." but not "Thank you for your payment details."
     rf"\bthank(s|\s+you)\s+for\s+(your|the)\s+(\w+\s+)?{_MONEY}\b(?!\s+(details|information|info|advice|reference|date|proof|confirmation))",
 )]
-# A negation or condition turns a match into its opposite: "has not yet been marked paid", "once your payment is received".
-_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until|once|when|if|after)\b|n['’]t\b|\byet\s+to\b|\bas\s+soon\s+as\b", re.IGNORECASE)
+# A negation turns a match into its opposite: "has not yet been marked paid".
+_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until)\b|n['’]t\b|\byet\s+to\b", re.IGNORECASE)
+# A condition does too, but only about the future: "once your payment is received we will close it". The same words
+# also start plain statements about the past ("After review your payment was applied"), which are confirmations.
+_CONDITION = re.compile(r"\b(once|when|if|after)\b|\bas\s+soon\s+as\b", re.IGNORECASE)
+_FUTURE = re.compile(r"\b(will|shall|would|can|could|then)\b|['’]ll\b", re.IGNORECASE)
 # A comma, semicolon, colon or dash ends the clause a negation can reach: "No worries, we received your payment."
 _CLAUSE_BREAK = re.compile(r"[,;:—–]")
 NEGATION_REACH = 3  # words
 
 
 def _negated(text: str, match: re.Match) -> bool:
-    """A negation counts only inside the match or within NEGATION_REACH words just before it, in the same clause."""
+    """A negation counts only inside the match or within NEGATION_REACH words just before it, in the same clause.
+    A condition word anywhere earlier in the clause counts, but only when the sentence speaks of the future."""
     sentence_start = max(text.rfind(c, 0, match.start()) for c in ".!?\n") + 1
+    ends = [i for i in (text.find(c, match.end()) for c in ".!?\n") if i != -1]
+    sentence = text[sentence_start:min(ends) if ends else len(text)]
     clause = _CLAUSE_BREAK.split(text[sentence_start:match.start()])[-1]
     nearby = " ".join(re.findall(r"[\w'’]+", clause)[-NEGATION_REACH:])
-    return bool(_NEGATION.search(nearby) or _NEGATION.search(match.group(0)))
+    if _NEGATION.search(nearby) or _NEGATION.search(match.group(0)):
+        return True
+    return bool((_CONDITION.search(clause) or _CONDITION.search(match.group(0))) and _FUTURE.search(sentence))
 
 
 def confirms_payment(text: str) -> bool:
