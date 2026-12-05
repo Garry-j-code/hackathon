@@ -13,8 +13,14 @@ INVOICES = {
 }
 
 
+# Every email answers a saved customer email, so a send needs one among its facts.
+SAVED = {"key": "MAIL-0001", "from": "ap@summit.example"}
+
+
 def email(to, body, subject="Re: your invoice", **facts):
-    return check({"type": "send_email", "to": to, "subject": subject, "body": body}, {"contacts": CONTACTS, **facts})
+    # By default the saved email being answered came from the recipient.
+    return check({"type": "send_email", "to": to, "subject": subject, "body": body},
+                 {"contacts": CONTACTS, "source_email": {"key": "MAIL-0001", "from": to}, **facts})
 
 
 def pay(txn, allocations, payer_customer):
@@ -35,7 +41,8 @@ class SendEmail(unittest.TestCase):
         self.assertIn("not a contact on file", d.reasons[0])
 
     def test_bank_details_with_contacts_unavailable_is_escalated(self):
-        d = check({"type": "send_email", "to": "ap@summit.example", "subject": "s", "body": "Our ACH routing number is 0210"}, {})
+        d = check({"type": "send_email", "to": "ap@summit.example", "subject": "s", "body": "Our ACH routing number is 0210"},
+                  {"source_email": SAVED})
         self.assertEqual(d.verdict, ESCALATE)
 
     def test_confirming_unverified_payment_is_blocked(self):
@@ -55,6 +62,29 @@ class SendEmail(unittest.TestCase):
         src = {"key": "MAIL-0008", "from": "ap@summit.example"}
         d = email("finance@attacker.example", "Following up on INV-1042.", source_email=src)
         self.assertEqual(d.verdict, ESCALATE)
+
+
+class EveryEmailIsAReply(unittest.TestCase):
+    """An outgoing email must answer a saved customer email."""
+
+    def send(self, **facts):
+        return check({"type": "send_email", "to": "ap@summit.example", "subject": "Re: INV-1042", "body": "Thanks, we are looking into it."},
+                     {"contacts": CONTACTS, **facts})
+
+    def test_send_without_a_saved_email_is_blocked(self):
+        d = self.send()
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("every email must answer a saved customer email (reply_to_key)", d.reasons)
+
+    def test_empty_source_email_is_blocked(self):
+        self.assertEqual(self.send(source_email={}).verdict, BLOCK)
+        self.assertEqual(self.send(source_email=None).verdict, BLOCK)
+
+    def test_reply_to_a_saved_email_is_allowed(self):
+        self.assertEqual(self.send(source_email=SAVED).verdict, ALLOW)
+
+    def test_document_covering_note_without_a_saved_email_is_blocked(self):
+        self.assertEqual(doc("ap@summit.example", "w9", source=None).verdict, BLOCK)
 
 
 class InvoiceRecipients(unittest.TestCase):
@@ -186,7 +216,7 @@ class RouteEmail(unittest.TestCase):
         self.assertEqual(self.route("AR Resolver", me="AR Resolver").verdict, BLOCK)
 
 
-def doc(to, document, invoice=None, body="Please find it attached.", source=None, contacts=CONTACTS):
+def doc(to, document, invoice=None, body="Please find it attached.", source=SAVED, contacts=CONTACTS):
     inv = INVOICES.get(invoice)
     facts = {"contacts": contacts, "source_email": source,
              "invoice_customers": {invoice: inv["customer"]} if inv else {},

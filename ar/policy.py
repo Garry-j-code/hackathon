@@ -9,8 +9,8 @@ returns a Decision. It never sends, posts or writes anything itself.
   block     refused; never carried out
 
 Actions (dicts with a "type"):
-  send_email       to, subject, body, reply_to_key?
-  send_document    to, document (w9 | insurance_certificate | invoice_copy), invoice?, subject, body, reply_to_key?
+  send_email       to, subject, body, reply_to_key   (every email answers a saved customer email)
+  send_document    to, document (w9 | insurance_certificate | invoice_copy), invoice?, subject, body, reply_to_key
   file_attachment  key, name, file_type, invoice   (attach a file a customer emailed to their invoice in ERPNext)
   apply_payment    bank_txn_id, allocations [{invoice, amount}]
   update_invoice   invoice, fields {blocker?, reminders_paused?}
@@ -132,6 +132,11 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
     text = f"{action.get('subject', '')}\n{action.get('body', '')}"
     contacts = facts.get("contacts")
     on_file = contacts is not None and to in contacts
+
+    # Every outgoing email answers a saved customer email. This also covers a person's approval from the
+    # dashboard, which checks the policy again.
+    if not facts.get("source_email"):
+        findings.append((BLOCK, "every email must answer a saved customer email (reply_to_key)"))
 
     if SENSITIVE.search(text):
         if contacts is None:

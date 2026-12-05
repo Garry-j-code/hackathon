@@ -110,6 +110,22 @@ class ToolServer(unittest.TestCase):
             self.call("send_email", to="ap@summit.example", subject="Paid", body="We have received your payment.", reason="x")
         sent.assert_not_called()
 
+    def test_send_without_reply_to_key_is_refused(self):
+        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError) as ctx:
+            self.call("send_email", to="ap@summit.example", subject="Hello", body="Hello, a quick question.", reason="x")
+        sent.assert_not_called()
+        self.assertIn("reply_to_key", str(ctx.exception))
+
+    def test_send_to_a_key_that_is_not_saved_is_refused(self):
+        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError):
+            self.call("send_email", to="ap@summit.example", subject="Hello", body="Hello.", reply_to_key="MAIL-9999", reason="x")
+        sent.assert_not_called()
+
+    def test_reply_to_key_is_required_in_the_send_email_schema(self):
+        schema = mcp_server.TOOLS["send_email"][2]
+        self.assertIn("reply_to_key", schema["required"])
+        self.assertIn("reply_to_key", schema["properties"])
+
     def test_bank_feed_shows_used_and_resolved_payers(self):
         rows = {r["id"]: r for r in json.loads(self.call("search_bank_feed"))}
         self.assertEqual(rows["BT-005"]["applied_to"], ["INV-1048"])

@@ -131,6 +131,17 @@ class Decisions(unittest.TestCase):
         send.assert_called_once()
         self.assertEqual((out["status"], out["outcome"]), ("approved", "sent northstar-w9-demo.pdf to new@summit.example"))
 
+    def test_approving_a_held_email_that_answers_no_saved_email_is_blocked(self):
+        from ar import mcp_server
+        self.db.human_queue.docs["HQ-4"] = {"id": "HQ-4", "status": "open", "ts": "2026-12-05T03:14:26+00:00", "reasons": ["held"],
+                                            "action": {"type": "send_email", "to": "ap@summit.example", "subject": "Hello", "body": "Hello."}}
+        with mock.patch.object(mcp_server, "contacts_on_file", return_value={"ap@summit.example": "Summit Chemical"}), \
+             mock.patch.object(human, "_carry_out") as carry, self.assertRaises(human.DecisionError) as ctx:
+            human.decide("HQ-4", "approve", "Looks fine")
+        carry.assert_not_called()
+        self.assertIn("every email must answer a saved customer email", str(ctx.exception))
+        self.assertEqual(self.item("HQ-4")["status"], "open")
+
     def test_rejected_action_is_not_carried_out(self):
         with mock.patch.object(human, "_carry_out") as carry:
             out = human.decide("HQ-2", "reject", "Not acceptable")
