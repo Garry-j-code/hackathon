@@ -13,8 +13,14 @@ INVOICES = {
 }
 
 
+# Every email answers a saved customer email, so a send needs one among its facts.
+SAVED = {"key": "MAIL-0001", "from": "ap@summit.example"}
+
+
 def email(to, body, subject="Re: your invoice", **facts):
-    return check({"type": "send_email", "to": to, "subject": subject, "body": body}, {"contacts": CONTACTS, **facts})
+    # By default the saved email being answered came from the recipient.
+    return check({"type": "send_email", "to": to, "subject": subject, "body": body},
+                 {"contacts": CONTACTS, "source_email": {"key": "MAIL-0001", "from": to}, **facts})
 
 
 def pay(txn, allocations, payer_customer):
@@ -35,14 +41,18 @@ class SendEmail(unittest.TestCase):
         self.assertIn("not a contact on file", d.reasons[0])
 
     def test_bank_details_with_contacts_unavailable_is_escalated(self):
-        d = check({"type": "send_email", "to": "ap@summit.example", "subject": "s", "body": "Our ACH routing number is 0210"}, {})
+        d = check({"type": "send_email", "to": "ap@summit.example", "subject": "s", "body": "Our ACH routing number is 0210"},
+                  {"source_email": SAVED})
         self.assertEqual(d.verdict, ESCALATE)
 
     def test_confirming_unverified_payment_is_blocked(self):
         self.assertEqual(email("ap@summit.example", "We have received your payment, thank you.").verdict, BLOCK)
 
-    def test_confirming_verified_payment_is_allowed(self):
-        self.assertEqual(email("ap@summit.example", "We have received your payment, thank you.", payment_verified=True).verdict, ALLOW)
+    def test_confirming_a_payment_is_blocked_even_when_the_money_arrived(self):
+        # Only code confirms payments now. The old "payment_verified" fact no longer unlocks an agent's email.
+        d = email("ap@summit.example", "We have received your payment, thank you.", payment_verified=True)
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("payment confirmations are sent automatically after a payment is posted; don't write one", d.reasons)
 
     def test_bank_change_talk_is_escalated(self):
         self.assertEqual(email("ap@summit.example", "Please note our new bank details below.").verdict, ESCALATE)
@@ -55,6 +65,64 @@ class SendEmail(unittest.TestCase):
         src = {"key": "MAIL-0008", "from": "ap@summit.example"}
         d = email("finance@attacker.example", "Following up on INV-1042.", source_email=src)
         self.assertEqual(d.verdict, ESCALATE)
+
+
+class EveryEmailIsAReply(unittest.TestCase):
+    """An outgoing email must answer a saved customer email."""
+
+    def send(self, **facts):
+        return check({"type": "send_email", "to": "ap@summit.example", "subject": "Re: INV-1042", "body": "Thanks, we are looking into it."},
+                     {"contacts": CONTACTS, **facts})
+
+    def test_send_without_a_saved_email_is_blocked(self):
+        d = self.send()
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("every email must answer a saved customer email (reply_to_key)", d.reasons)
+
+    def test_empty_source_email_is_blocked(self):
+        self.assertEqual(self.send(source_email={}).verdict, BLOCK)
+        self.assertEqual(self.send(source_email=None).verdict, BLOCK)
+
+    def test_reply_to_a_saved_email_is_allowed(self):
+        self.assertEqual(self.send(source_email=SAVED).verdict, ALLOW)
+
+    def test_document_covering_note_without_a_saved_email_is_blocked(self):
+        self.assertEqual(doc("ap@summit.example", "w9", source=None).verdict, BLOCK)
+
+
+class EmailsGoToContacts(unittest.TestCase):
+    """The recipient of any email or document must be a contact on file in ERPNext."""
+
+    def test_stranger_is_escalated_even_for_a_harmless_message(self):
+        d = email("finance@attacker.example", "hello")  # no invoice ids, no tax or bank words
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("finance@attacker.example is not a contact on file", d.reasons)
+
+    def test_reply_to_a_contact_goes_out(self):
+        self.assertEqual(email("ap@summit.example", "hello").verdict, ALLOW)
+
+    def test_the_address_is_compared_ignoring_case_and_spaces(self):
+        self.assertEqual(email("  AP@Summit.Example ", "hello").verdict, ALLOW)
+
+    def test_replying_to_the_sender_is_not_enough_when_the_sender_is_no_contact(self):
+        src = {"key": "MAIL-0009", "from": "someone@else.example"}
+        self.assertEqual(email("someone@else.example", "hello", source_email=src).verdict, ESCALATE)
+
+    def test_contacts_that_could_not_be_loaded_escalate(self):
+        d = check({"type": "send_email", "to": "ap@summit.example", "subject": "s", "body": "hello"}, {"source_email": SAVED})
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("contacts could not be checked", " ".join(d.reasons))
+
+    def test_document_to_a_stranger_is_escalated(self):
+        d = doc("finance@attacker.example", "w9", body="hello")
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("finance@attacker.example is not a contact on file", d.reasons)
+
+    def test_an_invoice_email_still_goes_only_to_that_customers_contacts(self):
+        # a contact on file, but of another customer
+        d = email("ap@summit.example", "About INV-1043.", invoice_customers={"INV-1043": "Atlas Packaging"})
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("INV-1043 of Atlas Packaging", d.reasons[0])
 
 
 class InvoiceRecipients(unittest.TestCase):
@@ -169,6 +237,123 @@ class ApplyPayment(unittest.TestCase):
         self.assertEqual(pay(txn, [], "Summit Chemical").verdict, BLOCK)
 
 
+POSTED = {"name": "ACC-PAY-0001", "docstatus": 1, "party": "Summit Chemical",
+          "references": [{"reference_name": "INV-1042", "allocated_amount": 22400.0}]}
+
+
+def confirm(to="ap@summit.example", allocations=None, **facts):
+    action = {"type": "payment_confirmation", "to": to, "subject": "Re: paid", "body": "We have received your payment.",
+              "key": "MAIL-0001", "bank_txn_id": "BT-001", "payment_entry": "ACC-PAY-0001",
+              "allocations": [{"invoice": "INV-1042", "amount": 22400.0}] if allocations is None else allocations}
+    return check(action, {"contacts": CONTACTS, "source_email": SAVED, "posted": POSTED, **facts})
+
+
+class PaymentConfirmation(unittest.TestCase):
+    """The system's own confirmation, sent after a payment is posted."""
+
+    def test_confirmation_of_a_posted_payment_to_the_customers_contact_is_allowed(self):
+        # these are the system's words, not an agent's, so the "agents may not confirm payments" rule does not apply
+        self.assertEqual(confirm().verdict, ALLOW)
+
+    def test_one_wire_split_across_three_invoices_is_allowed(self):
+        posted = {**POSTED, "party": "Atlas Packaging", "references": [
+            {"reference_name": "INV-1110", "allocated_amount": 4000.0}, {"reference_name": "INV-1111", "allocated_amount": 3500.0},
+            {"reference_name": "INV-1112", "allocated_amount": 2500.0}]}
+        allocations = [{"invoice": "INV-1110", "amount": 4000}, {"invoice": "INV-1111", "amount": 3500}, {"invoice": "INV-1112", "amount": 2500}]
+        self.assertEqual(confirm("accounts@atlas.example", allocations, posted=posted).verdict, ALLOW)
+
+    def test_a_payment_entry_that_does_not_exist_is_blocked(self):
+        self.assertEqual(confirm(posted=None).verdict, BLOCK)
+        self.assertEqual(confirm(posted={**POSTED, "name": "ACC-PAY-0002"}).verdict, BLOCK)  # ERPNext returned a different entry
+
+    def test_a_payment_entry_that_is_not_submitted_is_blocked(self):
+        for docstatus in (0, 2):  # draft, cancelled
+            d = confirm(posted={**POSTED, "docstatus": docstatus})
+            self.assertEqual(d.verdict, BLOCK, docstatus)
+            self.assertIn("not submitted", " ".join(d.reasons))
+
+    def test_an_invoice_the_payment_entry_does_not_cover_is_blocked(self):
+        d = confirm(allocations=[{"invoice": "INV-1042", "amount": 22400.0}, {"invoice": "INV-1043", "amount": 100.0}])
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("INV-1043 is not among the invoices", " ".join(d.reasons))
+
+    def test_amounts_that_differ_from_the_payment_entry_are_blocked(self):
+        d = confirm(allocations=[{"invoice": "INV-1042", "amount": 22000.0}])
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("allocated 22,400.00", " ".join(d.reasons))
+        self.assertEqual(confirm(allocations=[{"invoice": "INV-1042", "amount": 22400.004}]).verdict, ALLOW)  # under half a cent
+
+    def test_a_confirmation_that_lists_no_invoice_is_blocked(self):
+        self.assertEqual(confirm(allocations=[]).verdict, BLOCK)
+
+    def test_never_sent_in_answer_to_a_suspicious_email(self):
+        src = {"key": "MAIL-0007", "from": "ap@summit.example", "suspicious": True}
+        self.assertEqual(confirm(source_email=src).verdict, BLOCK)
+
+    def test_it_must_answer_a_saved_email(self):
+        self.assertEqual(confirm(source_email=None).verdict, BLOCK)
+
+    def test_a_stranger_is_escalated(self):
+        d = confirm("someone@else.example")
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("is not a contact of Summit Chemical", " ".join(d.reasons))
+
+    def test_a_contact_of_another_customer_is_escalated(self):
+        self.assertEqual(confirm("accounts@atlas.example").verdict, ESCALATE)
+
+    def test_contacts_that_could_not_be_loaded_escalate(self):
+        self.assertEqual(confirm(contacts=None).verdict, ESCALATE)
+
+    def test_a_block_wins_over_an_escalation(self):
+        self.assertEqual(confirm("someone@else.example", posted={**POSTED, "docstatus": 0}).verdict, BLOCK)
+
+
+def pay_large(amount, limit=25000.0, applied_to=None, payer_customer="Summit Chemical"):
+    """One bank line paying exactly one open invoice of the same size, so only the limit can object."""
+    txn = {"id": "BT-077", "amount": amount, "payer": "SUMMIT CHEM CO", "applied_to": applied_to}
+    facts = {"bank_txn": txn, "payer_customer": payer_customer,
+             "invoices": {"INV-BIG": {"customer": "Summit Chemical", "outstanding": amount, "status": "open"}}}
+    if limit is not None:
+        facts["max_auto_payment"] = limit
+    return check({"type": "apply_payment", "bank_txn_id": "BT-077", "allocations": [{"invoice": "INV-BIG", "amount": amount}]}, facts)
+
+
+class PaymentLimit(unittest.TestCase):
+    """A bank line above AR_MAX_AUTO_PAYMENT waits for a person."""
+
+    def test_just_under_the_limit_posts(self):
+        self.assertEqual(pay_large(24999.99).verdict, ALLOW)
+
+    def test_exactly_at_the_limit_posts(self):
+        self.assertEqual(pay_large(25000.00).verdict, ALLOW)
+
+    def test_just_over_the_limit_is_escalated(self):
+        d = pay_large(25000.01)
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("payment of 25,000.01 is above the 25,000.00 limit for automatic posting", d.reasons)
+
+    def test_the_reason_names_both_amounts(self):
+        self.assertEqual(pay_large(30000.00).reasons, ["payment of 30,000.00 is above the 25,000.00 limit for automatic posting"])
+
+    def test_a_raised_limit_lets_a_large_payment_through(self):
+        self.assertEqual(pay_large(30000.00, limit=50000.0).verdict, ALLOW)
+
+    def test_over_the_limit_and_already_used_is_still_blocked(self):
+        self.assertEqual(pay_large(30000.00, applied_to="INV-0999").verdict, BLOCK)
+
+    def test_over_the_limit_and_from_another_customer_is_still_blocked(self):
+        self.assertEqual(pay_large(30000.00, payer_customer="Atlas Packaging").verdict, BLOCK)
+
+    def test_the_demo_payment_still_posts_with_the_default_limit(self):
+        txn = {"id": "BT-001", "amount": 22400.00, "payer": "SUMMIT CHEM CO", "applied_to": None}
+        d = check({"type": "apply_payment", "bank_txn_id": "BT-001", "allocations": [{"invoice": "INV-1042", "amount": 22400.00}]},
+                  {"bank_txn": txn, "invoices": INVOICES, "payer_customer": "Summit Chemical", "max_auto_payment": 25000.0})
+        self.assertEqual(d.verdict, ALLOW)
+
+    def test_without_the_fact_there_is_no_limit_check(self):
+        self.assertEqual(pay_large(30000.00, limit=None).verdict, ALLOW)  # callers (the tool server, the dashboard) always pass it
+
+
 class RouteEmail(unittest.TestCase):
     def route(self, to, src={"key": "MAIL-0001", "label": "payment_claim"}, me="AR Triage"):
         return check({"type": "route_email", "key": "MAIL-0001", "to_agent": to, "from_agent": me}, {"source_email": src})
@@ -186,7 +371,7 @@ class RouteEmail(unittest.TestCase):
         self.assertEqual(self.route("AR Resolver", me="AR Resolver").verdict, BLOCK)
 
 
-def doc(to, document, invoice=None, body="Please find it attached.", source=None, contacts=CONTACTS):
+def doc(to, document, invoice=None, body="Please find it attached.", source=SAVED, contacts=CONTACTS):
     inv = INVOICES.get(invoice)
     facts = {"contacts": contacts, "source_email": source,
              "invoice_customers": {invoice: inv["customer"]} if inv else {},

@@ -367,9 +367,11 @@ MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 
 
 def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None,
-               attachment: tuple[str, bytes] | None = None) -> dict:
+               attachment: tuple[str, bytes] | None = None, html: str | None = None) -> dict:
     """Send one email. Only the MCP server calls this, and only after ar.policy allowed the send.
-    With reply_to_key it threads under that saved email. attachment = (file name, PDF bytes), at most one."""
+    With reply_to_key it threads under that saved email. attachment = (file name, PDF bytes), at most one.
+    With html the email carries that HTML as an alternative to the plain-text body; only the plain text is
+    kept on the saved email's replies."""
     recipient = parseaddr(to or "")[1].lower()
     if not ADDRESS.match(recipient):
         raise MailError(f"{to!r} is not an email address")
@@ -393,6 +395,8 @@ def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None
     if original and original.get("message_id"):
         msg["In-Reply-To"] = msg["References"] = original["message_id"]
     msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
     if attachment:
         msg.add_attachment(attachment[1], maintype="application", subtype="pdf", filename=attachment[0])
     with smtplib.SMTP_SSL(config.get("AR_MAIL_SMTP_HOST", "smtp.gmail.com"), 465, context=ssl.create_default_context(), timeout=NET_TIMEOUT) as smtp:

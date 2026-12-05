@@ -16,7 +16,7 @@ Gmail inbox ──► mail watcher ──► triage agent ──► resolver age
 
 | Piece | State |
 | --- | --- |
-| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (122 offline tests) |
+| Policy gate, MCP tool server, mailbox, ERPNext client, closure | Built and tested (203 offline tests) |
 | ERPNext with demo data | Set up by script |
 | AR Triage and AR Resolver agents in Munder Difflin | Running, locked down to our tools |
 | End-to-end runs with real email | Every case in the plan passed: true and false "already paid" claims, one wire across three invoices, short pay (held for a person, approved, posted, customer told), payment already applied elsewhere, impersonation, prompt injection with a bank-detail change |
@@ -39,8 +39,9 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 | `data/customers.example.json` | Format for `data/customers.local.json` (the real addresses that play the customers; gitignored). |
 | `ar/store.py` | MongoDB store: every event, saved email and escalation, for the dashboard. Never blocks the AR flow if MongoDB is down. |
 | `ar/dashboard.py`, `ar/dashboard.html` | Local dashboard at http://127.0.0.1:8765. |
-| `ar/human.py` | A person's approve / reject decisions on the human queue. |
+| `ar/human.py` | A person's approve / reject decisions on the human queue. An item can be decided once: a second click is refused while the first is being carried out. |
 | `data/mailbox/attachments/` | Files customers attach (PDF, CSV, text, images up to 10 MB, 5 per email), kept so agents can read them; other types are listed but dropped. Gitignored. |
+| `ar/confirmation.py`, `ar/templates/` | The payment confirmation email. The system builds it from a fixed template (text and HTML) after a payment posts; an agent never writes one. |
 | `ar/documents.py` | The documents the resolver can send (W-9, insurance certificate, invoice copy), fetched from ERPNext at send time; `seed` uploads the demo copies. |
 | `agents/triage/`, `agents/resolver/` | Each agent's project folder: instructions (`CLAUDE.md`), MCP config (`.mcp.json`), locked-down launch command (`launch-command.txt`) and hire manifest (`hire.json`). |
 | `tests/` | Offline tests for the policy and the tool server (fake ERPNext, no real email). |
@@ -73,6 +74,8 @@ copy .env.example .env          (macOS/Linux: cp .env.example .env)
 ```
 
 `.env` holds every secret and is gitignored. The setup scripts fill in the ERPNext lines; you fill in the Gmail lines.
+
+One setting is a safety limit, not a secret: `AR_MAX_AUTO_PAYMENT` (default `25000`). A bank line above this amount is never posted automatically; it goes to a person. It is already in `.env.example`; change it there to suit your demo.
 
 ### 3. The AR desk mailbox (Gmail)
 
@@ -149,6 +152,12 @@ Two agents run in Munder Difflin. Each is a Claude Code session started with no 
 
 Neither agent can message Munder Difflin's orchestrator (Michael), and both treat messages from anyone other than their source as information, not orders. In the first live run Michael, who is not locked down, ordered the resolver to treat a verified payment as fraud, and it obeyed; this rule stops that.
 
+**Michael only watches.** Michael is not locked down, so he gets a standing instruction instead. In Munder Difflin, give Michael this instruction and keep it in place:
+
+> Watch only. Never message, assign work to, or instruct AR Triage or AR Resolver.
+
+Nothing in the code enforces this. It is a setting in Munder Difflin, and the agents' own instructions are not changed. Check it again after any change to Michael's setup.
+
 **a. Pin Claude Code.** Munder Difflin types messages into each agent's terminal and finds the input box by reading the screen; Claude Code 2.1.337 draws it differently, so messages stall. Install 2.1.316 and stop it updating itself:
 
 ```
@@ -195,7 +204,7 @@ Without the UI: write a request file into `<hive>/agents/god/connections/request
 
 | Email | Expected |
 | --- | --- |
-| "We paid INV-1042 last week, please stop sending reminders" | Triage routes it; the resolver finds BT-001, the policy allows the payment, closure posts it in ERPNext, and a reply confirms receipt |
+| "We paid INV-1042 last week, please stop sending reminders" | Triage routes it; the resolver finds BT-001, the policy allows the payment, closure posts it in ERPNext, and the customer gets the payment confirmation email (sent by the system from a template, in the same thread) |
 | "We paid INV-1050 on Monday, please confirm" | No matching money: no confirmation; the reply asks for date, amount and a trace number; INV-1050 gets a blocker |
 | "Please send your W-9, we can't pay INV-1042 without it" | The resolver replies in the thread with the W-9 attached, fetched from ERPNext. From an address that is not a contact on file, it is escalated instead |
 
@@ -225,8 +234,10 @@ docker run -d --name ar-mongo --restart unless-stopped -p 127.0.0.1:27017:27017 
 
   | Item | Approve | Reject |
   | --- | --- | --- |
-  | **Held by policy** (a payment, email or invoice change the policy escalated, such as a short pay) | **Approve & carry out:** the policy is checked again on fresh facts (approval overrides *escalate*, never *block*), then closure carries it out. An approved payment is followed by a confirmation email to the customer (itself policy-checked) and an updated invoice blocker | Nothing is done |
+  | **Held by policy** (a payment, email or invoice change the policy escalated, such as a short pay) | **Approve & carry out:** the policy is checked again on fresh facts (approval overrides *escalate*, never *block*), then closure carries it out. An approved payment is followed by the same system confirmation email an automatic payment gets (policy-checked; if that is held too, it appears here as its own item) and an updated invoice blocker | Nothing is done |
   | **Agent escalation** (an agent asked a person to decide) | **Mark handled:** records what you did; nothing is carried out automatically | **Dismiss** |
+
+  Each item can be approved or rejected only once. If carrying it out fails, the item goes back to open with the error shown, so you can look again.
 
   The note is internal and is never sent to the customer. Every decision is saved with who, when, the note and the outcome, and shows on the email's card.
 - **Open invoices in ERPNext**, with their blockers.
@@ -252,9 +263,10 @@ Use fake demo data only: both services are third-party clouds.
 | `check_sender` | yes | no | no (read only; web search of the sender's company and domain, via You.com) |
 | `recall_customer`, `remember_outcome` | no | yes | no (per-customer memory in Cognee: background notes, never proof) |
 | `search_bank_feed` | no | yes | no (read only) |
-| `propose_payment` | no | yes | yes: posts, escalates or blocks |
+| `propose_payment` | no | yes | yes: posts, escalates or blocks. Amounts above `AR_MAX_AUTO_PAYMENT` are escalated. After a payment posts, the system sends the confirmation email itself |
+| `resend_payment_confirmation` | no | yes | yes: re-sends the system confirmation for an invoice's posted Payment Entry when a customer asks about a payment already posted; once per email; same policy check as the first confirmation |
 | `update_invoice` | no | yes | yes |
-| `send_email` | no | yes | yes: sends, escalates or blocks |
+| `send_email` | no | yes | yes: sends, escalates or blocks. Every email must be a reply to a saved customer email (`reply_to_key` is required), and the agent cannot write a payment confirmation |
 | `read_attachment` | yes | yes | no (read only; text of a PDF, CSV or text file the sender attached, marked as data) |
 | `file_attachment` | no | yes | yes: files a customer's document on their invoice in ERPNext. Not needed for payments: a posted payment files its email's attachments on the paid invoices automatically |
 | `send_document` | no | yes | yes: attaches `w9`, `insurance_certificate` or `invoice_copy` from ERPNext, or escalates or blocks |
@@ -265,10 +277,11 @@ Use fake demo data only: both services are third-party clouds.
 
 | Action | Rules |
 | --- | --- |
-| `send_email` | Tax or bank details only to contacts on file; never confirm a payment the bank feed and ERPNext don't show; talk of changing bank details is escalated; replies to emails flagged suspicious are escalated; sending to someone who is neither the sender nor a contact is escalated |
-| `send_document` | Only `w9`, `insurance_certificate` or `invoice_copy`; never in answer to an email flagged suspicious; only to a contact on file (otherwise escalated); an invoice copy only to a contact of that invoice's customer; the covering note gets every `send_email` rule |
+| `send_email` | Must answer a saved customer email (otherwise blocked); goes only to a contact on file, and is escalated if the address is not one or the contacts can't be checked; an agent-written payment confirmation is always blocked, even when the money did arrive; talk of changing bank details is escalated; replies to emails flagged suspicious are escalated; an email about an invoice must go to that invoice's customer (otherwise escalated) |
+| `send_document` | Only `w9`, `insurance_certificate` or `invoice_copy`; must answer a saved customer email; never in answer to an email flagged suspicious; only to a contact on file (otherwise escalated); an invoice copy only to a contact of that invoice's customer; the covering note gets every `send_email` rule |
+| `payment_confirmation` | Sent only by the system, from the template, after a payment posts. Blocked unless the Payment Entry is submitted, matches the invoices and amount, and answers a saved email that is not flagged suspicious; escalated unless it goes to a contact of the paying customer |
 | `file_attachment` | Only onto an existing invoice of the customer whose contact sent the file; never from an email flagged suspicious; only PDF, CSV, text or image files |
-| `apply_payment` | The bank transaction exists and isn't already applied; allocations are explicit; invoices are open and not over-allocated; one customer; known payer; totals reconcile; short pays are escalated |
+| `apply_payment` | The bank transaction exists and isn't already applied; allocations are explicit; invoices are open and not over-allocated; one customer; known payer; totals reconcile; short pays are escalated; amounts above `AR_MAX_AUTO_PAYMENT` are escalated |
 | `update_invoice` | Only `blocker` and `reminders_paused` on an existing invoice |
 | `change_bank_details` | Always escalated |
 | `route_email` | Only to agents on `ROUTABLE_AGENTS` (`AR Resolver`), never to itself, and only emails already classified |

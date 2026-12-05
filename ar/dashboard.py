@@ -25,7 +25,7 @@ from .erp import Erp, ErpError
 HOST, PORT = "127.0.0.1", int(config.get("AR_DASHBOARD_PORT", "8765"))
 PAGE = Path(__file__).with_name("dashboard.html")
 ACTIONS = {"send_email": "Send email", "send_document": "Send document", "file_attachment": "File attachment", "apply_payment": "Apply payment", "update_invoice": "Update invoice",
-           "route_email": "Route email", "change_bank_details": "Change bank details"}
+           "route_email": "Route email", "change_bank_details": "Change bank details", "payment_confirmation": "Send payment confirmation"}
 DOCUMENT_TITLES = {"w9": "W-9", "insurance_certificate": "insurance certificate", "invoice_copy": "invoice copy"}
 
 
@@ -67,6 +67,9 @@ def step(e: dict) -> dict | None:
             s["body"] = a.get("body") or ""
         elif a.get("type") == "send_document":
             what += f" {DOCUMENT_TITLES.get(a.get('document'), a.get('document'))}" + (f" of {a['invoice']}" if a.get("invoice") else "") + f" to {a.get('to')}"
+            s["body"] = a.get("body") or ""
+        elif a.get("type") == "payment_confirmation":
+            what += f" to {a.get('to')} for {a.get('payment_entry')}"
             s["body"] = a.get("body") or ""
         elif a.get("type") == "file_attachment":
             what += f" {a.get('name')} on {a.get('invoice')}"

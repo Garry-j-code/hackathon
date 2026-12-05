@@ -8,13 +8,17 @@ Two kinds of item:
   - an agent's own escalation (agent_escalation): approve marks it handled, reject dismisses it. Nothing
     is carried out; the note records what the person did.
 Every decision is saved on the queue item in MongoDB and logged as a human_decision event.
+
+An item can be decided once. decide() first claims it (open -> processing, in one atomic MongoDB step), so a
+second click or a second person is refused while it is being carried out. If carrying it out fails, the item goes
+back to open with the error in last_error, so a person can look again.
 """
 
 from datetime import datetime, timezone
 
-from . import closure, events, mailbox, policy, store
+from . import closure, confirmation, events, mailbox, policy, store
 
-EXECUTABLE = {"apply_payment", "send_email", "send_document", "update_invoice"}
+EXECUTABLE = {"apply_payment", "send_email", "send_document", "update_invoice", "payment_confirmation"}
 
 
 class DecisionError(Exception):
@@ -28,9 +32,11 @@ def _facts(action: dict) -> dict:
     kind = action.get("type")
     if kind == "send_document":
         return s.document_facts(action)
+    if kind == "payment_confirmation":
+        return s.confirmation_facts(action)
     if kind == "send_email":
         source = mailbox.load(action.get("reply_to_key") or "") if action.get("reply_to_key") else None
-        return {"contacts": s.contacts_on_file(), "source_email": source, "payment_verified": s.payment_verified(source),
+        return {"contacts": s.contacts_on_file(), "source_email": source,
                 "invoice_customers": s.invoice_customers(f"{action.get('subject', '')}\n{action.get('body', '')}", source)}
     if kind == "apply_payment":
         txn = next((r for r in s.bank_feed() if r["id"] == action.get("bank_txn_id")), None)
@@ -39,8 +45,12 @@ def _facts(action: dict) -> dict:
             inv = s.erp().invoice(a["invoice"])
             if inv:
                 invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
+        try:
+            limit = s.max_auto_payment()
+        except s.ToolError as exc:
+            raise DecisionError(str(exc)) from None
         return {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
-                "invoices": invoices, "payer_customer": txn and txn["payer_customer"]}
+                "invoices": invoices, "payer_customer": txn and txn["payer_customer"], "max_auto_payment": limit}
     if kind == "update_invoice":
         inv = s.erp().invoice(action.get("invoice", ""))
         return {"invoices": {action["invoice"]: {"customer": inv["customer"], "outstanding": inv["outstanding"],
@@ -62,44 +72,17 @@ def _email_key_for(action: dict) -> str | None:
     return max(matches) if matches else None
 
 
-def _queue_held(action: dict, decision: policy.Decision, note: str) -> str:
-    import uuid
-    item = {"id": f"HQ-{uuid.uuid4().hex[:6]}", "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "agent": "dashboard", "action": action, "reasons": decision.reasons, "note": note}
-    store.put_escalation(item)
-    return item["id"]
-
-
 def _notify_payment_applied(action: dict, payment_entry: str, facts: dict) -> str:
-    """After a person-approved payment is posted: tell the customer, through the policy, and update each
-    invoice's blocker. Returns a short description of what happened."""
+    """After a person-approved payment is posted: send the customer the same system confirmation as an
+    automatic payment gets (ar.confirmation, checked by the policy), and update each invoice's blocker.
+    Returns a short description of what happened."""
     from . import mcp_server as s
 
     key = _email_key_for(action)
     record = mailbox.load(key) if key else None
     if not record:
         return "no customer email found to reply to"
-    txn = facts["bank_txn"]
-    lines = []
-    for a in action["allocations"]:
-        inv = s.erp().invoice(a["invoice"])
-        remaining = inv["outstanding"] if inv else None
-        lines.append(f"- {a['invoice']}: {a['amount']:,.2f} applied" +
-                     (f", remaining balance {remaining:,.2f}" if remaining is not None else ""))
-    body = (f"Hello,\n\nFollowing our review, we have applied your payment of {float(txn['amount']):,.2f} "
-            f"received on {txn['date']} as follows:\n\n" + "\n".join(lines) +
-            "\n\nThank you for your patience.\n\nNorthstar Supply Co. Accounts Receivable")
-    send = {"type": "send_email", "to": record["from"], "subject": mailbox.reply_subject(record), "body": body,
-            "reply_to_key": key, "reason": f"confirm person-approved payment {payment_entry}"}
-    check = policy.check(send, _facts(send))
-    events.log("policy_decision", agent="dashboard", action=send, decision=check.to_dict())
-    if check.verdict == policy.BLOCK:
-        told = "confirmation not sent (blocked: " + "; ".join(check.reasons) + ")"
-    elif check.verdict == policy.ESCALATE:
-        told = f"confirmation held for a person as {_queue_held(send, check, 'confirmation after an approved payment')}"
-    else:
-        mailbox.send_email(send["to"], send["subject"], send["body"], key)
-        told = f"confirmation sent to {send['to']}"
+    told = s.send_payment_confirmation(key, facts["bank_txn"], action["allocations"], payment_entry, agent="dashboard")
     for a in action["allocations"]:
         inv = s.erp().invoice(a["invoice"])
         if not inv:
@@ -118,8 +101,22 @@ def _carry_out(action: dict, facts: dict) -> str:
     if kind == "apply_payment":
         customer = next(iter({v["customer"] for v in facts["invoices"].values()}))
         pe = closure.post_payment(s.erp(), facts["bank_txn"], customer, action["allocations"])
-        filed = s.file_email_attachments(_email_key_for(action), [a["invoice"] for a in action["allocations"]], agent="dashboard")
-        return f"posted {pe}; " + _notify_payment_applied(action, pe, facts) + (f"; remittance {filed}" if filed else "")
+        # The payment is posted and cannot be undone. From here on a failure must not reopen the item (a second
+        # approval would be blocked as a reused bank line and the item could never close): note it in the outcome.
+        done = [f"posted {pe}"]
+        try:
+            filed = s.file_email_attachments(_email_key_for(action), [a["invoice"] for a in action["allocations"]], agent="dashboard")
+            if filed:
+                done.append(f"remittance {filed}")
+        except Exception as exc:
+            events.log("approval_step_failed", step="file_remittance", payment_entry=pe, error=f"{type(exc).__name__}: {exc}")
+            done.append(f"remittance not filed: {exc}")
+        try:
+            done.append(_notify_payment_applied(action, pe, facts))
+        except Exception as exc:
+            events.log("approval_step_failed", step="confirm_and_update_invoices", payment_entry=pe, error=f"{type(exc).__name__}: {exc}")
+            done.append(f"payment posted, but the follow-up failed and needs a person: {exc}")
+        return "; ".join(done)
     if kind == "send_email":
         sent = mailbox.send_email(action["to"], action["subject"], action["body"], action.get("reply_to_key"))
         return f"sent to {sent['to']}"
@@ -132,6 +129,12 @@ def _carry_out(action: dict, facts: dict) -> str:
     if kind == "update_invoice":
         closure.update_invoice(s.erp(), action["invoice"], action["fields"])
         return f"updated {action['invoice']}"
+    if kind == "payment_confirmation":
+        try:
+            sent = s.deliver_confirmation(action, agent="dashboard")
+        except (s.ToolError, mailbox.MailError, s.ErpError, confirmation.ConfirmationError) as exc:
+            raise DecisionError(str(exc)) from None
+        return f"sent the payment confirmation to {sent['to']}"
     raise DecisionError(f"cannot carry out {kind!r}")
 
 
@@ -145,25 +148,39 @@ def decide(item_id: str, verdict: str, note: str = "", person: str = "dashboard"
     item = d.human_queue.find_one({"id": item_id}, {"_id": 0})
     if item is None:
         raise DecisionError(f"no queue item {item_id}")
-    if item.get("status") != "open":
-        raise DecisionError(f"{item_id} is already {item.get('status')}")
+    # Claim the item before doing anything, in one atomic step. A second click, or a second person, finds it
+    # taken, so an approval is never carried out twice (two sends, two payments).
+    claimed = d.human_queue.find_one_and_update(
+        {"id": item_id, "status": "open"},
+        {"$set": {"status": "processing", "claimed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}}, {"_id": 0})
+    if claimed is None:
+        raise DecisionError(f"{item_id} is already being handled or has been decided")
+    item = claimed
     action = item.get("action") or {}
     executable = action.get("type") in EXECUTABLE
     outcome, recheck = "", None
-    if verdict == "approve" and executable:
-        facts = _facts(action)
-        recheck = policy.check(action, facts)
-        if recheck.verdict == policy.BLOCK:
-            raise DecisionError("the policy blocks this action, so it cannot be approved: " + "; ".join(recheck.reasons))
-        outcome = _carry_out(action, facts)
-        status = "approved"
-    elif verdict == "approve":
-        status, outcome = "handled", "marked handled by a person"
-    else:
-        status, outcome = "rejected", "rejected; nothing carried out" if executable else "dismissed"
+    try:
+        if verdict == "approve" and executable:
+            facts = _facts(action)
+            recheck = policy.check(action, facts)
+            if recheck.verdict == policy.BLOCK:
+                raise DecisionError("the policy blocks this action, so it cannot be approved: " + "; ".join(recheck.reasons))
+            outcome = _carry_out(action, facts)
+            status = "approved"
+        elif verdict == "approve":
+            status, outcome = "handled", "marked handled by a person"
+        else:
+            status, outcome = "rejected", "rejected; nothing carried out" if executable else "dismissed"
+    except Exception as exc:
+        # Nothing was decided: put the item back so a person can look again, and say what went wrong.
+        d.human_queue.update_one({"id": item_id, "status": "processing"}, {"$set": {"status": "open", "last_error": str(exc)[:500]}})
+        events.log("human_decision_failed", item=item_id, verdict=verdict, error=f"{type(exc).__name__}: {exc}")
+        raise
     update = {"status": status, "decided_by": person, "decided_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "note": (note or "").strip()[:1000] or item.get("note", ""), "outcome": outcome}
-    d.human_queue.update_one({"id": item_id, "status": "open"}, {"$set": update})
+    if item.get("last_error"):
+        update["last_error"] = ""  # an earlier attempt failed; this one did not
+    d.human_queue.update_one({"id": item_id, "status": "processing"}, {"$set": update})
     events.log("human_decision", item=item_id, key=action.get("key") or action.get("reply_to_key") or _email_key_for(action), verdict=verdict,
                status=status, outcome=outcome, note=update["note"], action_type=action.get("type"),
                recheck=recheck.to_dict() if recheck else None)

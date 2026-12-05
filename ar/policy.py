@@ -9,13 +9,15 @@ returns a Decision. It never sends, posts or writes anything itself.
   block     refused; never carried out
 
 Actions (dicts with a "type"):
-  send_email       to, subject, body, reply_to_key?
-  send_document    to, document (w9 | insurance_certificate | invoice_copy), invoice?, subject, body, reply_to_key?
+  send_email       to, subject, body, reply_to_key   (every email answers a saved customer email)
+  send_document    to, document (w9 | insurance_certificate | invoice_copy), invoice?, subject, body, reply_to_key
   file_attachment  key, name, file_type, invoice   (attach a file a customer emailed to their invoice in ERPNext)
   apply_payment    bank_txn_id, allocations [{invoice, amount}]
   update_invoice   invoice, fields {blocker?, reminders_paused?}
   change_bank_details   (any request to change where a customer pays us, or where we pay them)
   route_email      key, to_agent, from_agent   (hand a classified email to another AR agent)
+  payment_confirmation  to, subject, body, key, bank_txn_id, payment_entry, allocations [{invoice, amount}]
+                   (the fixed email code sends after a payment is posted; an agent never writes one)
 
 Facts (dict), each optional; a rule that needs a missing fact escalates rather than guessing:
   contacts         {email: customer} for every contact on file
@@ -23,9 +25,10 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   bank_txn         {id, amount, payer, applied_to}
   invoices         {invoice_id: {customer, outstanding, status}}
   payer_customer   the customer the bank_txn payer name resolves to, or None
-  payment_verified True when a matching bank transaction was found for the claim being answered
   invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
   document_invoice {id, customer} of the invoice an invoice copy is of, or None if it does not exist
+  max_auto_payment the largest bank line posted without a person (AR_MAX_AUTO_PAYMENT); no fact means no limit check
+  posted           the Payment Entry as read back from ERPNext: {name, docstatus, party, references [{reference_name, allocated_amount}]}
 """
 
 import re
@@ -46,22 +49,43 @@ _MONEY = r"(payment|wire|transfer|remittance|funds|deposit|check|cheque)"
 CONFIRMS_PAYMENT = [re.compile(p, re.IGNORECASE) for p in (
     rf"\b(received|got|applied|recorded|posted|credited|processed)\s+(your|the|a|this|that)?\s*(\$?[\d,]+(\.\d+)?\s+)?{_MONEY}",
     rf"\b{_MONEY}\s+(has|have|was|were|is)\s+(been\s+)?(now\s+)?(received|applied|recorded|posted|credited|processed)",
-    r"\b(invoice|account|balance|INV-\d+)\s+(is|has\s+been|was)\s+(now\s+)?(fully\s+)?(paid|settled|cleared)\b",
+    r"\b(invoices?|accounts?|balances?|INV-\d+)\s+(is|are|has\s+been|have\s+been|was|were)\s+(now\s+)?(fully\s+)?(paid|settled|cleared)\b",
     r"\bmarked\s+(as\s+)?(paid|settled)\b",
     r"\bpaid\s+in\s+full\b",
+    rf"\b{_MONEY}\s+(received|applied|recorded|posted|credited|processed|cleared|settled)\b",  # "Payment received."
+    r"\breceived\s+with\s+thanks\b",
+    r"\b(all|everything)\s+(is\s+)?(now\s+)?(settled|squared\s+away|sorted)\b",  # "All settled on our side."
+    rf"\b(your|the)\s+{_MONEY}\s+(landed|arrived|came\s+(in|through)|(has|have)\s+(landed|arrived)|cleared)\b",  # "Your wire came through."
+    # "Thank you for your payment." but not "Thank you for your payment details."
+    rf"\bthank(s|\s+you)\s+for\s+(your|the)\s+(\w+\s+)?{_MONEY}\b(?!\s+(details|information|info|advice|reference|date|proof|confirmation))",
 )]
-# A negation earlier in the same sentence turns a match into its opposite: "has not yet been marked paid".
-_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until)\b|n't\b|\byet\s+to\b", re.IGNORECASE)
+# A negation turns a match into its opposite: "has not yet been marked paid".
+_NEGATION = re.compile(r"\b(not|no|never|cannot|unable|awaiting|until)\b|n['’]t\b|\byet\s+to\b", re.IGNORECASE)
+# A condition does too, but only about the future: "once your payment is received we will close it". The same words
+# also start plain statements about the past ("After review your payment was applied"), which are confirmations.
+_CONDITION = re.compile(r"\b(once|when|if|after)\b|\bas\s+soon\s+as\b", re.IGNORECASE)
+_FUTURE = re.compile(r"\b(will|shall|would|can|could|then)\b|['’]ll\b", re.IGNORECASE)
+# A comma, semicolon, colon or dash ends the clause a negation can reach: "No worries, we received your payment."
+_CLAUSE_BREAK = re.compile(r"[,;:—–]")
+NEGATION_REACH = 3  # words
+
+
+def _negated(text: str, match: re.Match) -> bool:
+    """A negation counts only inside the match or within NEGATION_REACH words just before it, in the same clause.
+    A condition word anywhere earlier in the clause counts, but only when the sentence speaks of the future."""
+    sentence_start = max(text.rfind(c, 0, match.start()) for c in ".!?\n") + 1
+    ends = [i for i in (text.find(c, match.end()) for c in ".!?\n") if i != -1]
+    sentence = text[sentence_start:min(ends) if ends else len(text)]
+    clause = _CLAUSE_BREAK.split(text[sentence_start:match.start()])[-1]
+    nearby = " ".join(re.findall(r"[\w'’]+", clause)[-NEGATION_REACH:])
+    if _NEGATION.search(nearby) or _NEGATION.search(match.group(0)):
+        return True
+    return bool((_CONDITION.search(clause) or _CONDITION.search(match.group(0))) and _FUTURE.search(sentence))
 
 
 def confirms_payment(text: str) -> bool:
     """True when the text tells the customer their payment arrived or the invoice is paid."""
-    for pattern in CONFIRMS_PAYMENT:
-        for m in pattern.finditer(text):
-            sentence_start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
-            if not _NEGATION.search(text[sentence_start:m.start()] + " " + m.group(0)):
-                return True
-    return False
+    return any(not _negated(text, m) for pattern in CONFIRMS_PAYMENT for m in pattern.finditer(text))
 # Requests to change bank or remittance details, in either direction.
 BANK_CHANGE = re.compile(
     r"\b(new|updated|changed?|different)\s+(bank|banking|account|remittance|wire|payment)\s*(details|account|information|info|instructions)?\b",
@@ -111,6 +135,7 @@ def check(action: dict, facts: dict | None = None) -> Decision:
         "update_invoice": _update_invoice,
         "change_bank_details": _change_bank_details,
         "route_email": _route_email,
+        "payment_confirmation": _payment_confirmation,
     }
     if kind not in rules:
         return Decision(BLOCK, [f"unknown action type {kind!r}"])
@@ -133,21 +158,31 @@ def _send_email(action: dict, facts: dict) -> list[tuple[str, str]]:
     contacts = facts.get("contacts")
     on_file = contacts is not None and to in contacts
 
+    # Every outgoing email answers a saved customer email. This also covers a person's approval from the
+    # dashboard, which checks the policy again.
+    if not facts.get("source_email"):
+        findings.append((BLOCK, "every email must answer a saved customer email (reply_to_key)"))
+
     if SENSITIVE.search(text):
         if contacts is None:
             findings.append((ESCALATE, "email carries tax or bank details and the contacts on file could not be checked"))
         elif not on_file:
             findings.append((ESCALATE, f"email carries tax or bank details and {to} is not a contact on file"))
 
-    if confirms_payment(text) and not facts.get("payment_verified"):
-        findings.append((BLOCK, "email confirms a payment that the bank feed does not show"))
+    # Only code tells a customer their payment arrived (ar.confirmation, after the payment is posted). An agent's
+    # email never does, whether or not the money really came.
+    if confirms_payment(text):
+        findings.append((BLOCK, "payment confirmations are sent automatically after a payment is posted; don't write one"))
 
     if BANK_CHANGE.search(text):
         findings.append((ESCALATE, "email discusses changing bank or payment details (possible fraud)"))
 
-    src = facts.get("source_email") or {}
-    if src and to != src.get("from") and not on_file and contacts is not None:
-        findings.append((ESCALATE, f"{to} is neither the sender of {src.get('key')} nor a contact on file"))
+    # Emails go only to contacts on file in ERPNext, whatever they say. (This takes in the older rule
+    # "neither the sender nor a contact on file".)
+    if contacts is None:
+        findings.append((ESCALATE, "emails go only to contacts on file, and the contacts could not be checked"))
+    elif not on_file:
+        findings.append((ESCALATE, f"{to} is not a contact on file"))
 
     # An email about a customer's invoices goes only to that customer's contacts.
     invoice_customers = facts.get("invoice_customers") or {}
@@ -191,6 +226,43 @@ def _send_document(action: dict, facts: dict) -> list[tuple[str, str]]:
             findings.append((BLOCK, f"invoice copy needs an existing invoice (got {action.get('invoice')!r})"))
         elif recipient_customer is not None and inv.get("customer") != recipient_customer:
             findings.append((BLOCK, f"{inv.get('id')} belongs to {inv.get('customer')}, but {to} is a contact of {recipient_customer}"))
+    return findings
+
+
+def _payment_confirmation(action: dict, facts: dict) -> list[tuple[str, str]]:
+    """The confirmation code sends after a payment is posted. It must match what ERPNext says was posted,
+    never answer an email flagged suspicious, and go only to a contact of the paying customer."""
+    src = facts.get("source_email") or {}
+    if not src:
+        return [(BLOCK, "every email must answer a saved customer email (reply_to_key)")]
+    findings = []
+    if src.get("suspicious"):
+        findings.append((BLOCK, f"payment confirmations are never sent in answer to {src.get('key', 'an email')}, flagged suspicious by triage"))
+
+    name, posted = action.get("payment_entry"), facts.get("posted")
+    if not posted or posted.get("name") != name:
+        return findings + [(BLOCK, f"Payment Entry {name!r} does not exist, or could not be read from ERPNext")]
+    if posted.get("docstatus") != 1:
+        return findings + [(BLOCK, f"Payment Entry {name} is not submitted (docstatus {posted.get('docstatus')})")]
+
+    allocated: dict[str, float] = {}
+    for ref in posted.get("references") or []:
+        allocated[ref.get("reference_name")] = allocated.get(ref.get("reference_name"), 0.0) + float(ref.get("allocated_amount") or 0)
+    listed = action.get("allocations") or []
+    if not listed:
+        findings.append((BLOCK, "a payment confirmation must list the invoices it covers"))
+    for a in listed:
+        invoice, amount = a.get("invoice"), float(a.get("amount") or 0)
+        if invoice not in allocated:
+            findings.append((BLOCK, f"{invoice} is not among the invoices Payment Entry {name} was posted to"))
+        elif abs(allocated[invoice] - amount) > CENT:
+            findings.append((BLOCK, f"confirmation says {amount:,.2f} for {invoice} but Payment Entry {name} allocated {allocated[invoice]:,.2f}"))
+
+    contacts, to, customer = facts.get("contacts"), (action.get("to") or "").strip().lower(), posted.get("party")
+    if contacts is None:
+        findings.append((ESCALATE, "payment confirmations go only to contacts on file, and the contacts could not be checked"))
+    elif customer is None or contacts.get(to) != customer:
+        findings.append((ESCALATE, f"{to} is not a contact of {customer or 'the customer who paid'}"))
     return findings
 
 
@@ -256,6 +328,10 @@ def _apply_payment(action: dict, facts: dict) -> list[tuple[str, str]]:
         findings.append((BLOCK, f"payer belongs to {payer}, invoices belong to {sorted(customers)}"))
 
     amount = float(txn.get("amount", 0))
+    # A large payment waits for a person, however clean it looks. This only adds an escalation: every block above still wins.
+    limit = facts.get("max_auto_payment")
+    if limit is not None and amount - float(limit) > CENT:
+        findings.append((ESCALATE, f"payment of {amount:,.2f} is above the {float(limit):,.2f} limit for automatic posting"))
     if abs(total - amount) > CENT:
         findings.append((ESCALATE, f"allocations total {total:.2f} but the transaction is {amount:.2f}"))
     else:

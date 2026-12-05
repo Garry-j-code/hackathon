@@ -14,6 +14,7 @@ cards and report back.
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -23,7 +24,7 @@ from pathlib import Path
 
 import csv
 
-from . import closure, config, documents, events, mailbox, memory, policy, store, websearch
+from . import closure, config, confirmation, documents, events, mailbox, memory, policy, store, websearch
 from .erp import Erp, ErpError
 
 HIVE_ROOT = os.environ.get("HIVE_ROOT")
@@ -57,6 +58,18 @@ def contacts_on_file() -> dict | None:
     except (ErpError, OSError) as exc:
         events.log("facts_unavailable", fact="contacts", error=str(exc))
         return None
+
+
+def max_auto_payment() -> float:
+    """AR_MAX_AUTO_PAYMENT: the largest bank line posted without a person (default 25000). The policy gets it as a fact."""
+    raw = (config.get("AR_MAX_AUTO_PAYMENT") or "25000").strip()
+    try:
+        limit = float(raw)
+    except ValueError:
+        limit = float("nan")
+    if not math.isfinite(limit) or limit < 0:
+        raise ToolError(f"AR_MAX_AUTO_PAYMENT must be a number of zero or more (got {raw!r}); fix it in .env")
+    return limit
 
 
 def payer_customer(payer: str) -> str | None:
@@ -94,19 +107,10 @@ def invoice_customers(text: str, source: dict | None) -> dict:
     return out
 
 
-def payment_verified(source: dict | None) -> bool:
-    """True when an invoice the source email concerns has money applied to it in ERPNext."""
-    for inv_id in (source or {}).get("invoices") or []:
-        inv = erp().invoice(inv_id)
-        if inv and inv["outstanding"] < inv["amount"] - 0.005:
-            return True
-    return False
-
-
-def _queue_for_human(action: dict, decision: policy.Decision, note: str = "") -> str:
+def _queue_for_human(action: dict, decision: policy.Decision, note: str = "", agent: str | None = None) -> str:
     item_id = f"HQ-{uuid.uuid4().hex[:6]}"
     events.LOG_DIR.mkdir(exist_ok=True)
-    item = {"id": item_id, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "agent": AGENT_ID,
+    item = {"id": item_id, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "agent": agent or AGENT_ID,
             "action": action, "reasons": decision.reasons, "note": note}
     with HUMAN_QUEUE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -156,7 +160,7 @@ def t_send_email(args: dict) -> str:
     action = {"type": "send_email", "to": args.get("to", ""), "subject": args.get("subject", ""),
               "body": args.get("body", ""), "reply_to_key": args.get("reply_to_key"), "reason": args.get("reason", "")}
     source = mailbox.load(action["reply_to_key"]) if action["reply_to_key"] else None
-    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": payment_verified(source),
+    facts = {"contacts": contacts_on_file(), "source_email": source,
              "invoice_customers": invoice_customers(f"{action['subject']}\n{action['body']}", source)}
     decision = policy.check(action, facts)
     events.log("policy_decision", agent=AGENT_ID, action=action, decision=decision.to_dict())
@@ -170,6 +174,84 @@ def t_send_email(args: dict) -> str:
     except mailbox.MailError as exc:
         raise ToolError(str(exc))
     return f"Sent to {sent['to']}: {sent['subject']}"
+
+
+def confirmation_facts(action: dict) -> dict:
+    """What the policy needs to judge a payment_confirmation, fetched fresh (also used on a person's approval):
+    the Payment Entry as ERPNext holds it now, the saved email being answered, and the contacts on file."""
+    try:
+        posted = erp().get("Payment Entry", action.get("payment_entry") or "")
+    except (ErpError, OSError) as exc:
+        events.log("facts_unavailable", fact="payment_entry", error=str(exc))
+        posted = None
+    source = mailbox.load(action["key"]) if action.get("key") else None
+    return {"contacts": contacts_on_file(), "source_email": source, "posted": posted}
+
+
+def deliver_confirmation(action: dict, agent: str = AGENT_ID) -> dict:
+    """Build the confirmation fresh from ERPNext and the bank feed, and send it as a reply. Only after the
+    policy allowed it (used when a person approves a confirmation that was held)."""
+    record = mailbox.load(action.get("key") or "")
+    txn = next((r for r in bank_feed() if r["id"] == action.get("bank_txn_id")), None)
+    if record is None or txn is None:
+        raise ToolError("the customer email or the bank transaction for this confirmation no longer exists")
+    subject, text, html = confirmation.build(erp(), txn, action["allocations"], action["payment_entry"], record)
+    sent = mailbox.send_email(action["to"], subject, text, action["key"], html=html)
+    events.log("payment_confirmation_sent", agent=agent, key=action["key"], to=sent["to"], payment_entry=action["payment_entry"], bank_txn=txn["id"])
+    return sent
+
+
+def send_payment_confirmation(key: str | None, txn: dict, allocations: list[dict], payment_entry: str, agent: str = AGENT_ID) -> str:
+    """After a payment is posted: send the customer the system's fixed confirmation (ar.confirmation), built only
+    from ERPNext and the bank feed and checked by the policy against the Payment Entry as ERPNext holds it.
+    Never raises: a failed confirmation must not undo or hide the payment. Returns a short note for the caller."""
+    try:
+        record = mailbox.load(key) if key else None
+        if record is None:
+            events.log("payment_confirmation_skipped", agent=agent, key=key, payment_entry=payment_entry, reason="no saved email")
+            return f"confirmation not sent: no saved email {key!r} to reply to"
+        subject, text, html = confirmation.build(erp(), txn, allocations, payment_entry, record)
+        action = {"type": "payment_confirmation", "to": record["from"], "subject": subject, "body": text, "key": key,
+                  "bank_txn_id": txn["id"], "payment_entry": payment_entry, "allocations": allocations}
+        decision = policy.check(action, confirmation_facts(action))
+        events.log("policy_decision", agent=agent, action=action, decision=decision.to_dict())
+        if decision.verdict == policy.BLOCK:
+            return "confirmation not sent (blocked: " + "; ".join(decision.reasons) + ")"
+        if decision.verdict == policy.ESCALATE:
+            item = _queue_for_human(action, decision, f"confirmation after payment {payment_entry}", agent)
+            return f"confirmation held for a person as {item}: " + "; ".join(decision.reasons)
+        mailbox.send_email(action["to"], subject, text, key, html=html)
+        events.log("payment_confirmation_sent", agent=agent, key=key, to=action["to"], payment_entry=payment_entry, bank_txn=txn["id"])
+        return f"confirmation sent to {action['to']}"
+    except Exception as exc:  # whatever went wrong, the payment stands: say what happened and carry on
+        events.log("payment_confirmation_failed", agent=agent, key=key, payment_entry=payment_entry, error=f"{type(exc).__name__}: {exc}")
+        return f"confirmation not sent: {exc}"
+
+
+def t_resend_payment_confirmation(args: dict) -> str:
+    """A customer asks about a payment that was already posted ("did you get our payment?"). An agent may not
+    confirm it in its own words, so code re-sends the system confirmation for the invoice's posted Payment Entry,
+    built from ERPNext and the bank feed and checked by the same policy as the first one."""
+    key, invoice = str(args.get("key", "")).strip(), str(args.get("invoice", "")).strip().upper()
+    record = mailbox.load(key)
+    if record is None:
+        raise ToolError(f"no saved email {key!r}")
+    entries = erp().list("Payment Entry", [["Payment Entry Reference", "reference_name", "=", invoice], ["docstatus", "=", 1]],
+                         ["name", "reference_no"], limit=5, order_by="posting_date desc")
+    if not entries:
+        raise ToolError(f"no posted payment for {invoice} in ERPNext: do not tell the customer it was received")
+    entry = erp().get("Payment Entry", entries[0]["name"])
+    if entries[0]["name"] in (record.get("confirmations_resent") or []):
+        raise ToolError(f"the confirmation for {entries[0]['name']} was already re-sent in answer to {key}")
+    txn = next((r for r in bank_feed() if r["id"] == entry.get("reference_no")), None)
+    if txn is None:
+        raise ToolError(f"{entries[0]['name']} has no bank line in the feed ({entry.get('reference_no')!r}): escalate instead")
+    allocations = [{"invoice": r["reference_name"], "amount": float(r["allocated_amount"])}
+                   for r in entry.get("references") or [] if r.get("reference_doctype", "Sales Invoice") == "Sales Invoice"]
+    told = send_payment_confirmation(key, txn, allocations, entry["name"])
+    if told.startswith("confirmation sent"):
+        mailbox.annotate(key, confirmations_resent=[*(record.get("confirmations_resent") or []), entry["name"]])
+    return f"{entry['name']} ({txn['id']}, {', '.join(a['invoice'] for a in allocations)}): {told}"
 
 
 def t_check_sender(args: dict) -> str:
@@ -220,7 +302,7 @@ def document_facts(action: dict) -> dict:
     """What the policy needs to judge a send_document action, fetched fresh (also used on a person's approval)."""
     source = mailbox.load(action.get("reply_to_key") or "") if action.get("reply_to_key") else None
     text = f"{action.get('subject', '')}\n{action.get('body', '')}\n{action.get('invoice') or ''}"
-    facts = {"contacts": contacts_on_file(), "source_email": source, "payment_verified": payment_verified(source),
+    facts = {"contacts": contacts_on_file(), "source_email": source,
              "invoice_customers": invoice_customers(text, source), "document_invoice": None}
     if action.get("invoice"):
         inv = erp().invoice(action["invoice"])
@@ -412,16 +494,19 @@ def t_propose_payment(args: dict) -> str:
             invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
     facts = {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
              "invoices": invoices, "payer_customer": txn and txn["payer_customer"],
-             "source_email": mailbox.load(args["key"]) if args.get("key") else None}
+             "source_email": mailbox.load(args["key"]) if args.get("key") else None, "max_auto_payment": max_auto_payment()}
     try:
         _decide(action, facts, note=str(args.get("reason", "")))
     except _Escalated as esc:
         return str(esc)
     customer = next(iter({v["customer"] for v in invoices.values()}))
     pe = closure.post_payment(erp(), txn, customer, allocations)
+    # The customer is told by code, from a fixed template, never by the agent. Neither step can undo the payment.
+    told = (send_payment_confirmation(action["key"], txn, allocations, pe) if action.get("key")
+            else "confirmation not sent: the call named no customer email (key) to reply to")
     filed = file_email_attachments(action.get("key"), [a["invoice"] for a in allocations])
     return (f"Payment {txn['id']} posted as {pe}: " + ", ".join(f"{a['invoice']} {a['amount']:.2f}" for a in allocations)
-            + (f". Remittance {filed}" if filed else ""))
+            + f". {told[0].upper() + told[1:]}" + (f". Remittance {filed}" if filed else ""))
 
 
 def t_update_invoice(args: dict) -> str:
@@ -537,10 +622,13 @@ TOOLS = {
                        _schema({"key": {"type": "string"}, "label": {"type": "string", "enum": LABELS},
                                 "suspicious": {"type": "boolean"}, "summary": {"type": "string", "description": "One line: what the customer wants"},
                                 "invoices": {"type": "array", "items": {"type": "string"}}}, ["key", "label", "summary"])),
-    "send_email": (t_send_email, "Send an email. You choose the recipient and content; the policy gate decides whether it goes out, is escalated to a person, or is blocked. Use reply_to_key to reply in thread.",
+    "send_email": (t_send_email, "Reply to a saved customer email. You choose the recipient and content; the policy gate decides whether it goes out, is escalated to a person, or is blocked. Every email must answer a saved customer email, so reply_to_key is required; the reply keeps that email's thread.",
                    _schema({"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"},
-                            "reply_to_key": {"type": "string", "description": "Key of the email this answers, e.g. MAIL-0003"},
-                            "reason": {"type": "string", "description": "One line: why you are sending this"}}, ["to", "subject", "body", "reason"])),
+                            "reply_to_key": {"type": "string", "description": "Key of the saved email this answers, e.g. MAIL-0003"},
+                            "reason": {"type": "string", "description": "One line: why you are sending this"}}, ["to", "subject", "body", "reply_to_key", "reason"])),
+    "resend_payment_confirmation": (t_resend_payment_confirmation, "When a customer asks about a payment that is already posted (the invoice is paid in ERPNext), re-send our automatic payment confirmation for that invoice in reply to their email. Use this instead of writing that the payment arrived: you may not confirm a payment in your own words. Checked by the policy gate; once per email.",
+                                    _schema({"key": {"type": "string", "description": "The email asking, e.g. MAIL-0003"},
+                                             "invoice": {"type": "string", "description": "The paid invoice, e.g. INV-1042"}}, ["key", "invoice"])),
     "send_document": (t_send_document, "Reply to an email with one of our documents attached, fetched from ERPNext: w9 (our W-9), insurance_certificate, or invoice_copy (needs invoice). Write the covering note in body; the policy gate decides whether it goes out.",
                       _schema({"key": {"type": "string", "description": "The email this answers, e.g. MAIL-0003"},
                                "document": {"type": "string", "enum": sorted(policy.SENDABLE_DOCUMENTS)},
@@ -593,7 +681,8 @@ ROLES = {
     "triage": ["list_emails", "read_email", "read_attachment", "classify_email", "check_sender", "lookup_invoice", "route_to_agent",
                "escalate_to_human", "close_card"],
     "resolver": ["list_emails", "read_email", "read_attachment", "lookup_invoice", "recall_customer", "remember_outcome", "search_bank_feed",
-                 "propose_payment", "update_invoice", "file_attachment", "send_email", "send_document", "escalate_to_human", "close_card"],
+                 "propose_payment", "resend_payment_confirmation", "update_invoice", "file_attachment", "send_email", "send_document",
+                 "escalate_to_human", "close_card"],
 }
 
 
