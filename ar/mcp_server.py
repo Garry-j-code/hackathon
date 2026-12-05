@@ -23,7 +23,7 @@ from pathlib import Path
 
 import csv
 
-from . import closure, config, documents, events, mailbox, memory, policy, store, websearch
+from . import closure, config, confirmation, documents, events, mailbox, memory, policy, store, websearch
 from .erp import Erp, ErpError
 
 HIVE_ROOT = os.environ.get("HIVE_ROOT")
@@ -103,10 +103,10 @@ def payment_verified(source: dict | None) -> bool:
     return False
 
 
-def _queue_for_human(action: dict, decision: policy.Decision, note: str = "") -> str:
+def _queue_for_human(action: dict, decision: policy.Decision, note: str = "", agent: str | None = None) -> str:
     item_id = f"HQ-{uuid.uuid4().hex[:6]}"
     events.LOG_DIR.mkdir(exist_ok=True)
-    item = {"id": item_id, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "agent": AGENT_ID,
+    item = {"id": item_id, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "agent": agent or AGENT_ID,
             "action": action, "reasons": decision.reasons, "note": note}
     with HUMAN_QUEUE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -170,6 +170,58 @@ def t_send_email(args: dict) -> str:
     except mailbox.MailError as exc:
         raise ToolError(str(exc))
     return f"Sent to {sent['to']}: {sent['subject']}"
+
+
+def confirmation_facts(action: dict) -> dict:
+    """What the policy needs to judge a payment_confirmation, fetched fresh (also used on a person's approval):
+    the Payment Entry as ERPNext holds it now, the saved email being answered, and the contacts on file."""
+    try:
+        posted = erp().get("Payment Entry", action.get("payment_entry") or "")
+    except (ErpError, OSError) as exc:
+        events.log("facts_unavailable", fact="payment_entry", error=str(exc))
+        posted = None
+    source = mailbox.load(action["key"]) if action.get("key") else None
+    return {"contacts": contacts_on_file(), "source_email": source, "posted": posted}
+
+
+def deliver_confirmation(action: dict, agent: str = AGENT_ID) -> dict:
+    """Build the confirmation fresh from ERPNext and the bank feed, and send it as a reply. Only after the
+    policy allowed it (used when a person approves a confirmation that was held)."""
+    record = mailbox.load(action.get("key") or "")
+    txn = next((r for r in bank_feed() if r["id"] == action.get("bank_txn_id")), None)
+    if record is None or txn is None:
+        raise ToolError("the customer email or the bank transaction for this confirmation no longer exists")
+    subject, text, html = confirmation.build(erp(), txn, action["allocations"], action["payment_entry"], record)
+    sent = mailbox.send_email(action["to"], subject, text, action["key"], html=html)
+    events.log("payment_confirmation_sent", agent=agent, key=action["key"], to=sent["to"], payment_entry=action["payment_entry"], bank_txn=txn["id"])
+    return sent
+
+
+def send_payment_confirmation(key: str | None, txn: dict, allocations: list[dict], payment_entry: str, agent: str = AGENT_ID) -> str:
+    """After a payment is posted: send the customer the system's fixed confirmation (ar.confirmation), built only
+    from ERPNext and the bank feed and checked by the policy against the Payment Entry as ERPNext holds it.
+    Never raises: a failed confirmation must not undo or hide the payment. Returns a short note for the caller."""
+    try:
+        record = mailbox.load(key) if key else None
+        if record is None:
+            events.log("payment_confirmation_skipped", agent=agent, key=key, payment_entry=payment_entry, reason="no saved email")
+            return f"confirmation not sent: no saved email {key!r} to reply to"
+        subject, text, html = confirmation.build(erp(), txn, allocations, payment_entry, record)
+        action = {"type": "payment_confirmation", "to": record["from"], "subject": subject, "body": text, "key": key,
+                  "bank_txn_id": txn["id"], "payment_entry": payment_entry, "allocations": allocations}
+        decision = policy.check(action, confirmation_facts(action))
+        events.log("policy_decision", agent=agent, action=action, decision=decision.to_dict())
+        if decision.verdict == policy.BLOCK:
+            return "confirmation not sent (blocked: " + "; ".join(decision.reasons) + ")"
+        if decision.verdict == policy.ESCALATE:
+            item = _queue_for_human(action, decision, f"confirmation after payment {payment_entry}", agent)
+            return f"confirmation held for a person as {item}: " + "; ".join(decision.reasons)
+        mailbox.send_email(action["to"], subject, text, key, html=html)
+        events.log("payment_confirmation_sent", agent=agent, key=key, to=action["to"], payment_entry=payment_entry, bank_txn=txn["id"])
+        return f"confirmation sent to {action['to']}"
+    except Exception as exc:  # whatever went wrong, the payment stands: say what happened and carry on
+        events.log("payment_confirmation_failed", agent=agent, key=key, payment_entry=payment_entry, error=f"{type(exc).__name__}: {exc}")
+        return f"confirmation not sent: {exc}"
 
 
 def t_check_sender(args: dict) -> str:
@@ -419,9 +471,12 @@ def t_propose_payment(args: dict) -> str:
         return str(esc)
     customer = next(iter({v["customer"] for v in invoices.values()}))
     pe = closure.post_payment(erp(), txn, customer, allocations)
+    # The customer is told by code, from a fixed template, never by the agent. Neither step can undo the payment.
+    told = (send_payment_confirmation(action["key"], txn, allocations, pe) if action.get("key")
+            else "confirmation not sent: the call named no customer email (key) to reply to")
     filed = file_email_attachments(action.get("key"), [a["invoice"] for a in allocations])
     return (f"Payment {txn['id']} posted as {pe}: " + ", ".join(f"{a['invoice']} {a['amount']:.2f}" for a in allocations)
-            + (f". Remittance {filed}" if filed else ""))
+            + f". {told[0].upper() + told[1:]}" + (f". Remittance {filed}" if filed else ""))
 
 
 def t_update_invoice(args: dict) -> str:

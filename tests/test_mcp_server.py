@@ -7,12 +7,14 @@ from pathlib import Path
 from unittest import mock
 
 from ar import closure, documents, events, mailbox, mcp_server
+from ar.erp import ErpError
 
 
 class FakeErp:
     """In-memory stand-in for ERPNext with the demo data's shape."""
 
     def __init__(self):
+        self.payment_entries = {}  # name -> the Payment Entry as ERPNext would hold it (see ToolServer.posting)
         self.invoices = {
             "INV-1042": {"id": "INV-1042", "customer": "Summit Chemical", "amount": 22400.0, "outstanding": 22400.0, "status": "Overdue"},
             "INV-1043": {"id": "INV-1043", "customer": "Atlas Packaging", "amount": 4000.0, "outstanding": 4000.0, "status": "Unpaid"},
@@ -25,6 +27,11 @@ class FakeErp:
 
     def invoice(self, name):
         return self.invoices.get(name)
+
+    def get(self, doctype, name):
+        if doctype == "Payment Entry" and name in self.payment_entries:
+            return self.payment_entries[name]
+        raise ErpError(f"GET {doctype}/{name} -> HTTP 404")
 
     def open_invoices(self, customer=None):
         return [i for i in self.invoices.values() if not customer or i["customer"] == customer]
@@ -151,6 +158,87 @@ class ToolServer(unittest.TestCase):
             out = self.call("propose_payment", bank_txn_id="BT-001", allocations=[{"invoice": "INV-1042", "amount": 22400}], reason="claim")
         post.assert_called_once()
         self.assertIn("posted as ACC-PAY-0001", out)
+
+    def posting(self, name="ACC-PAY-0001", party="Summit Chemical", register=True):
+        """Stands in for closure.post_payment and leaves ERPNext as a real posting would: a submitted Payment
+        Entry exists and the invoices' balances are down."""
+        def post(erp, txn, customer, allocations):
+            if register:
+                erp.payment_entries[name] = {"name": name, "docstatus": 1, "party": party, "references": [
+                    {"reference_name": a["invoice"], "allocated_amount": a["amount"]} for a in allocations]}
+            for a in allocations:
+                erp.invoices[a["invoice"]]["outstanding"] -= a["amount"]
+            return name
+        return mock.patch.object(closure, "post_payment", side_effect=post)
+
+    def propose(self, **extra):
+        return self.call("propose_payment", bank_txn_id="BT-001", allocations=[{"invoice": "INV-1042", "amount": 22400}], reason="claim", **extra)
+
+    def logged(self, kind):
+        lines = (self.tmp / "logs" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        return [e for e in map(json.loads, lines) if e["kind"] == kind]
+
+    def test_a_posted_payment_sends_exactly_one_confirmation_with_html_and_the_right_figures(self):
+        with self.posting(), mock.patch.object(mailbox, "send_email", return_value={"to": "ap@summit.example"}) as send:
+            out = self.propose(key="MAIL-0001")
+        send.assert_called_once()
+        to, subject, text, reply_to = send.call_args.args
+        html = send.call_args.kwargs["html"]
+        self.assertEqual((to, subject, reply_to), ("ap@summit.example", "Re: W-9 needed for INV-1042", "MAIL-0001"))
+        for part in (text, html):
+            for expected in ("Summit Chemical", "22,400.00", "ACC-PAY-0001", "BT-001", "INV-1042"):
+                self.assertIn(expected, part)
+        self.assertIn("balance 0.00", text)
+        self.assertIn("<html", html)
+        self.assertNotIn("{{", text + html)
+        self.assertIn("posted as ACC-PAY-0001", out)
+        self.assertIn("Confirmation sent to ap@summit.example", out)
+        self.assertEqual(len(self.logged("payment_confirmation_sent")), 1)
+        self.assertEqual([e["action"]["type"] for e in self.logged("policy_decision")], ["apply_payment", "payment_confirmation"])
+
+    def test_a_payment_with_no_email_to_answer_posts_but_sends_no_confirmation(self):
+        with self.posting() as post, mock.patch.object(mailbox, "send_email") as send:
+            out = self.propose()
+        post.assert_called_once()
+        send.assert_not_called()
+        self.assertIn("posted as ACC-PAY-0001", out)
+        self.assertIn("Confirmation not sent: the call named no customer email", out)
+
+    def test_no_confirmation_when_erpnext_does_not_hold_the_payment_entry(self):
+        with self.posting(register=False) as post, mock.patch.object(mailbox, "send_email") as send:
+            out = self.propose(key="MAIL-0001")
+        post.assert_called_once()  # the payment stands
+        send.assert_not_called()
+        self.assertIn("posted as ACC-PAY-0001", out)
+        self.assertIn("Confirmation not sent (blocked: Payment Entry 'ACC-PAY-0001' does not exist", out)
+
+    def test_a_confirmation_that_lists_an_invoice_the_payment_entry_does_not_cover_is_blocked(self):
+        mcp_server._erp.payment_entries["ACC-PAY-0001"] = {"name": "ACC-PAY-0001", "docstatus": 1, "party": "Summit Chemical",
+                                                           "references": [{"reference_name": "INV-1043", "allocated_amount": 22400.0}]}
+        txn = {"id": "BT-001", "date": "2026-12-01", "amount": 22400.0}
+        with mock.patch.object(mailbox, "send_email") as send:
+            note = mcp_server.send_payment_confirmation("MAIL-0001", txn, [{"invoice": "INV-1042", "amount": 22400.0}], "ACC-PAY-0001")
+        send.assert_not_called()
+        self.assertIn("blocked", note)
+        self.assertIn("INV-1042 is not among the invoices", note)
+
+    def test_a_confirmation_to_someone_who_is_no_contact_is_held_for_a_person(self):
+        mailbox._save(mailbox.load("MAIL-0001") | {"key": "MAIL-0003", "from": "someone@else.example"})
+        with self.posting(), mock.patch.object(mailbox, "send_email") as send:
+            out = self.propose(key="MAIL-0003")
+        send.assert_not_called()
+        self.assertIn("Confirmation held for a person as HQ-", out)
+        queued = [json.loads(line) for line in (self.tmp / "logs" / "human_queue.jsonl").read_text().splitlines()]
+        self.assertEqual(queued[0]["action"]["type"], "payment_confirmation")
+        self.assertEqual(queued[0]["action"]["payment_entry"], "ACC-PAY-0001")
+
+    def test_a_failed_confirmation_never_undoes_or_hides_the_payment(self):
+        with self.posting() as post, mock.patch.object(mailbox, "send_email", side_effect=mailbox.MailError("smtp is down")):
+            out = self.propose(key="MAIL-0001")
+        post.assert_called_once()
+        self.assertIn("posted as ACC-PAY-0001", out)
+        self.assertIn("Confirmation not sent: smtp is down", out)
+        self.assertEqual(len(self.logged("payment_confirmation_failed")), 1)
 
     def test_split_wire_is_posted_with_explicit_allocations(self):
         allocs = [{"invoice": "INV-1043", "amount": 4000}, {"invoice": "INV-1044", "amount": 3500}, {"invoice": "INV-1045", "amount": 2500}]

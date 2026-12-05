@@ -16,6 +16,8 @@ Actions (dicts with a "type"):
   update_invoice   invoice, fields {blocker?, reminders_paused?}
   change_bank_details   (any request to change where a customer pays us, or where we pay them)
   route_email      key, to_agent, from_agent   (hand a classified email to another AR agent)
+  payment_confirmation  to, subject, body, key, bank_txn_id, payment_entry, allocations [{invoice, amount}]
+                   (the fixed email code sends after a payment is posted; an agent never writes one)
 
 Facts (dict), each optional; a rule that needs a missing fact escalates rather than guessing:
   contacts         {email: customer} for every contact on file
@@ -26,6 +28,7 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   payment_verified True when a matching bank transaction was found for the claim being answered
   invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
   document_invoice {id, customer} of the invoice an invoice copy is of, or None if it does not exist
+  posted           the Payment Entry as read back from ERPNext: {name, docstatus, party, references [{reference_name, allocated_amount}]}
 """
 
 import re
@@ -111,6 +114,7 @@ def check(action: dict, facts: dict | None = None) -> Decision:
         "update_invoice": _update_invoice,
         "change_bank_details": _change_bank_details,
         "route_email": _route_email,
+        "payment_confirmation": _payment_confirmation,
     }
     if kind not in rules:
         return Decision(BLOCK, [f"unknown action type {kind!r}"])
@@ -199,6 +203,43 @@ def _send_document(action: dict, facts: dict) -> list[tuple[str, str]]:
             findings.append((BLOCK, f"invoice copy needs an existing invoice (got {action.get('invoice')!r})"))
         elif recipient_customer is not None and inv.get("customer") != recipient_customer:
             findings.append((BLOCK, f"{inv.get('id')} belongs to {inv.get('customer')}, but {to} is a contact of {recipient_customer}"))
+    return findings
+
+
+def _payment_confirmation(action: dict, facts: dict) -> list[tuple[str, str]]:
+    """The confirmation code sends after a payment is posted. It must match what ERPNext says was posted,
+    never answer an email flagged suspicious, and go only to a contact of the paying customer."""
+    src = facts.get("source_email") or {}
+    if not src:
+        return [(BLOCK, "every email must answer a saved customer email (reply_to_key)")]
+    findings = []
+    if src.get("suspicious"):
+        findings.append((BLOCK, f"payment confirmations are never sent in answer to {src.get('key', 'an email')}, flagged suspicious by triage"))
+
+    name, posted = action.get("payment_entry"), facts.get("posted")
+    if not posted or posted.get("name") != name:
+        return findings + [(BLOCK, f"Payment Entry {name!r} does not exist, or could not be read from ERPNext")]
+    if posted.get("docstatus") != 1:
+        return findings + [(BLOCK, f"Payment Entry {name} is not submitted (docstatus {posted.get('docstatus')})")]
+
+    allocated: dict[str, float] = {}
+    for ref in posted.get("references") or []:
+        allocated[ref.get("reference_name")] = allocated.get(ref.get("reference_name"), 0.0) + float(ref.get("allocated_amount") or 0)
+    listed = action.get("allocations") or []
+    if not listed:
+        findings.append((BLOCK, "a payment confirmation must list the invoices it covers"))
+    for a in listed:
+        invoice, amount = a.get("invoice"), float(a.get("amount") or 0)
+        if invoice not in allocated:
+            findings.append((BLOCK, f"{invoice} is not among the invoices Payment Entry {name} was posted to"))
+        elif abs(allocated[invoice] - amount) > CENT:
+            findings.append((BLOCK, f"confirmation says {amount:,.2f} for {invoice} but Payment Entry {name} allocated {allocated[invoice]:,.2f}"))
+
+    contacts, to, customer = facts.get("contacts"), (action.get("to") or "").strip().lower(), posted.get("party")
+    if contacts is None:
+        findings.append((ESCALATE, "payment confirmations go only to contacts on file, and the contacts could not be checked"))
+    elif customer is None or contacts.get(to) != customer:
+        findings.append((ESCALATE, f"{to} is not a contact of {customer or 'the customer who paid'}"))
     return findings
 
 

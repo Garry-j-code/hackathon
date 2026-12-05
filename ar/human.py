@@ -12,9 +12,9 @@ Every decision is saved on the queue item in MongoDB and logged as a human_decis
 
 from datetime import datetime, timezone
 
-from . import closure, events, mailbox, policy, store
+from . import closure, confirmation, events, mailbox, policy, store
 
-EXECUTABLE = {"apply_payment", "send_email", "send_document", "update_invoice"}
+EXECUTABLE = {"apply_payment", "send_email", "send_document", "update_invoice", "payment_confirmation"}
 
 
 class DecisionError(Exception):
@@ -28,6 +28,8 @@ def _facts(action: dict) -> dict:
     kind = action.get("type")
     if kind == "send_document":
         return s.document_facts(action)
+    if kind == "payment_confirmation":
+        return s.confirmation_facts(action)
     if kind == "send_email":
         source = mailbox.load(action.get("reply_to_key") or "") if action.get("reply_to_key") else None
         return {"contacts": s.contacts_on_file(), "source_email": source, "payment_verified": s.payment_verified(source),
@@ -62,44 +64,17 @@ def _email_key_for(action: dict) -> str | None:
     return max(matches) if matches else None
 
 
-def _queue_held(action: dict, decision: policy.Decision, note: str) -> str:
-    import uuid
-    item = {"id": f"HQ-{uuid.uuid4().hex[:6]}", "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "agent": "dashboard", "action": action, "reasons": decision.reasons, "note": note}
-    store.put_escalation(item)
-    return item["id"]
-
-
 def _notify_payment_applied(action: dict, payment_entry: str, facts: dict) -> str:
-    """After a person-approved payment is posted: tell the customer, through the policy, and update each
-    invoice's blocker. Returns a short description of what happened."""
+    """After a person-approved payment is posted: send the customer the same system confirmation as an
+    automatic payment gets (ar.confirmation, checked by the policy), and update each invoice's blocker.
+    Returns a short description of what happened."""
     from . import mcp_server as s
 
     key = _email_key_for(action)
     record = mailbox.load(key) if key else None
     if not record:
         return "no customer email found to reply to"
-    txn = facts["bank_txn"]
-    lines = []
-    for a in action["allocations"]:
-        inv = s.erp().invoice(a["invoice"])
-        remaining = inv["outstanding"] if inv else None
-        lines.append(f"- {a['invoice']}: {a['amount']:,.2f} applied" +
-                     (f", remaining balance {remaining:,.2f}" if remaining is not None else ""))
-    body = (f"Hello,\n\nFollowing our review, we have applied your payment of {float(txn['amount']):,.2f} "
-            f"received on {txn['date']} as follows:\n\n" + "\n".join(lines) +
-            "\n\nThank you for your patience.\n\nNorthstar Supply Co. Accounts Receivable")
-    send = {"type": "send_email", "to": record["from"], "subject": mailbox.reply_subject(record), "body": body,
-            "reply_to_key": key, "reason": f"confirm person-approved payment {payment_entry}"}
-    check = policy.check(send, _facts(send))
-    events.log("policy_decision", agent="dashboard", action=send, decision=check.to_dict())
-    if check.verdict == policy.BLOCK:
-        told = "confirmation not sent (blocked: " + "; ".join(check.reasons) + ")"
-    elif check.verdict == policy.ESCALATE:
-        told = f"confirmation held for a person as {_queue_held(send, check, 'confirmation after an approved payment')}"
-    else:
-        mailbox.send_email(send["to"], send["subject"], send["body"], key)
-        told = f"confirmation sent to {send['to']}"
+    told = s.send_payment_confirmation(key, facts["bank_txn"], action["allocations"], payment_entry, agent="dashboard")
     for a in action["allocations"]:
         inv = s.erp().invoice(a["invoice"])
         if not inv:
@@ -132,6 +107,12 @@ def _carry_out(action: dict, facts: dict) -> str:
     if kind == "update_invoice":
         closure.update_invoice(s.erp(), action["invoice"], action["fields"])
         return f"updated {action['invoice']}"
+    if kind == "payment_confirmation":
+        try:
+            sent = s.deliver_confirmation(action, agent="dashboard")
+        except (s.ToolError, mailbox.MailError, s.ErpError, confirmation.ConfirmationError) as exc:
+            raise DecisionError(str(exc)) from None
+        return f"sent the payment confirmation to {sent['to']}"
     raise DecisionError(f"cannot carry out {kind!r}")
 
 

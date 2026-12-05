@@ -234,6 +234,77 @@ class ApplyPayment(unittest.TestCase):
         self.assertEqual(pay(txn, [], "Summit Chemical").verdict, BLOCK)
 
 
+POSTED = {"name": "ACC-PAY-0001", "docstatus": 1, "party": "Summit Chemical",
+          "references": [{"reference_name": "INV-1042", "allocated_amount": 22400.0}]}
+
+
+def confirm(to="ap@summit.example", allocations=None, **facts):
+    action = {"type": "payment_confirmation", "to": to, "subject": "Re: paid", "body": "We have received your payment.",
+              "key": "MAIL-0001", "bank_txn_id": "BT-001", "payment_entry": "ACC-PAY-0001",
+              "allocations": [{"invoice": "INV-1042", "amount": 22400.0}] if allocations is None else allocations}
+    return check(action, {"contacts": CONTACTS, "source_email": SAVED, "posted": POSTED, **facts})
+
+
+class PaymentConfirmation(unittest.TestCase):
+    """The system's own confirmation, sent after a payment is posted."""
+
+    def test_confirmation_of_a_posted_payment_to_the_customers_contact_is_allowed(self):
+        # these are the system's words, not an agent's, so the "agents may not confirm payments" rule does not apply
+        self.assertEqual(confirm().verdict, ALLOW)
+
+    def test_one_wire_split_across_three_invoices_is_allowed(self):
+        posted = {**POSTED, "party": "Atlas Packaging", "references": [
+            {"reference_name": "INV-1110", "allocated_amount": 4000.0}, {"reference_name": "INV-1111", "allocated_amount": 3500.0},
+            {"reference_name": "INV-1112", "allocated_amount": 2500.0}]}
+        allocations = [{"invoice": "INV-1110", "amount": 4000}, {"invoice": "INV-1111", "amount": 3500}, {"invoice": "INV-1112", "amount": 2500}]
+        self.assertEqual(confirm("accounts@atlas.example", allocations, posted=posted).verdict, ALLOW)
+
+    def test_a_payment_entry_that_does_not_exist_is_blocked(self):
+        self.assertEqual(confirm(posted=None).verdict, BLOCK)
+        self.assertEqual(confirm(posted={**POSTED, "name": "ACC-PAY-0002"}).verdict, BLOCK)  # ERPNext returned a different entry
+
+    def test_a_payment_entry_that_is_not_submitted_is_blocked(self):
+        for docstatus in (0, 2):  # draft, cancelled
+            d = confirm(posted={**POSTED, "docstatus": docstatus})
+            self.assertEqual(d.verdict, BLOCK, docstatus)
+            self.assertIn("not submitted", " ".join(d.reasons))
+
+    def test_an_invoice_the_payment_entry_does_not_cover_is_blocked(self):
+        d = confirm(allocations=[{"invoice": "INV-1042", "amount": 22400.0}, {"invoice": "INV-1043", "amount": 100.0}])
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("INV-1043 is not among the invoices", " ".join(d.reasons))
+
+    def test_amounts_that_differ_from_the_payment_entry_are_blocked(self):
+        d = confirm(allocations=[{"invoice": "INV-1042", "amount": 22000.0}])
+        self.assertEqual(d.verdict, BLOCK)
+        self.assertIn("allocated 22,400.00", " ".join(d.reasons))
+        self.assertEqual(confirm(allocations=[{"invoice": "INV-1042", "amount": 22400.004}]).verdict, ALLOW)  # under half a cent
+
+    def test_a_confirmation_that_lists_no_invoice_is_blocked(self):
+        self.assertEqual(confirm(allocations=[]).verdict, BLOCK)
+
+    def test_never_sent_in_answer_to_a_suspicious_email(self):
+        src = {"key": "MAIL-0007", "from": "ap@summit.example", "suspicious": True}
+        self.assertEqual(confirm(source_email=src).verdict, BLOCK)
+
+    def test_it_must_answer_a_saved_email(self):
+        self.assertEqual(confirm(source_email=None).verdict, BLOCK)
+
+    def test_a_stranger_is_escalated(self):
+        d = confirm("someone@else.example")
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("is not a contact of Summit Chemical", " ".join(d.reasons))
+
+    def test_a_contact_of_another_customer_is_escalated(self):
+        self.assertEqual(confirm("accounts@atlas.example").verdict, ESCALATE)
+
+    def test_contacts_that_could_not_be_loaded_escalate(self):
+        self.assertEqual(confirm(contacts=None).verdict, ESCALATE)
+
+    def test_a_block_wins_over_an_escalation(self):
+        self.assertEqual(confirm("someone@else.example", posted={**POSTED, "docstatus": 0}).verdict, BLOCK)
+
+
 class RouteEmail(unittest.TestCase):
     def route(self, to, src={"key": "MAIL-0001", "label": "payment_claim"}, me="AR Triage"):
         return check({"type": "route_email", "key": "MAIL-0001", "to_agent": to, "from_agent": me}, {"source_email": src})

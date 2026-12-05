@@ -36,7 +36,7 @@ HELD_PAYMENT = {"id": "HQ-2", "status": "open", "ts": "2026-12-05T03:14:26+00:00
 
 class Decisions(unittest.TestCase):
     def setUp(self):
-        tmp = Path(tempfile.mkdtemp())
+        tmp = self.tmp = Path(tempfile.mkdtemp())
         self.db = FakeDb([ESCALATION, HELD_PAYMENT])
         for p in (mock.patch.object(store, "db", return_value=self.db),
                   mock.patch.object(events, "LOG_DIR", tmp), mock.patch.object(events, "EVENTS", tmp / "events.jsonl")):
@@ -81,11 +81,23 @@ class Decisions(unittest.TestCase):
             def invoice(self, inv):
                 return {"id": inv, "customer": "Harbor Freight Logistics", "amount": 14250.0, "outstanding": 150.0, "status": "Partly Paid"}
 
+            def get(self, doctype, name):  # the Payment Entry as ERPNext holds it after posting
+                return {"name": name, "docstatus": 1, "party": "Harbor Freight Logistics",
+                        "references": [{"reference_name": "INV-1046", "allocated_amount": 14100.0}]}
+
+            def list(self, doctype, filters=None, fields=None, **kwargs):
+                return [{"name": "Northstar Supply Co.", "default_currency": "USD"}]
+
+            def contacts_on_file(self):
+                return {"ap@harbor.example": "Harbor Freight Logistics"}
+
+        self.FakeErp = FakeErp
         txn = {"id": "BT-003", "amount": 14100.0, "date": "2026-12-01", "payer": "HARBOR FREIGHT LOG", "applied_to": None, "payer_customer": "Harbor Freight Logistics"}
         record = {"key": "MAIL-0019", "from": "ap@harbor.example", "subject": "Short payment on INV-1046", "invoices": ["INV-1046"]}
+        self.txn, self.record = txn, record
 
         def check(action, facts):
-            if action["type"] == "send_email":
+            if action["type"] == "payment_confirmation":
                 return policy.Decision(send_verdict, ["test"])
             if action["type"] == "apply_payment":
                 return policy.Decision(policy.ESCALATE, ["short pay"])
@@ -94,6 +106,7 @@ class Decisions(unittest.TestCase):
         facts = {"bank_txn": txn, "invoices": {"INV-1046": {"customer": "Harbor Freight Logistics", "outstanding": 14250.0, "status": "Unpaid"}}}
         with mock.patch.object(human, "_facts", return_value=facts), mock.patch.object(policy, "check", side_effect=check), \
              mock.patch.object(mcp_server, "erp", return_value=FakeErp()), \
+             mock.patch.object(mcp_server, "HUMAN_QUEUE", self.tmp / "human_queue.jsonl"), mock.patch.object(store, "put_escalation"), \
              mock.patch.object(closure, "post_payment", return_value="ACC-PAY-9"), \
              mock.patch.object(closure, "update_invoice") as update, \
              mock.patch.object(human, "_email_key_for", return_value="MAIL-0019"), \
@@ -107,9 +120,14 @@ class Decisions(unittest.TestCase):
         send.assert_called_once()
         to, subject, body, reply_to = send.call_args.args
         self.assertEqual((to, subject, reply_to), ("ap@harbor.example", "Re: Short payment on INV-1046", "MAIL-0019"))
-        self.assertIn("applied your payment of 14,100.00", body)
-        self.assertIn("remaining balance 150.00", body)
-        self.assertNotIn("Accepted the deduction", body)  # the person's note is internal
+        # the same fixed template an automatic payment gets, text and HTML, built from ERPNext and the bank feed
+        from ar import confirmation
+        expected = confirmation.build(self.FakeErp(), self.txn, [{"invoice": "INV-1046", "amount": 14100}], "ACC-PAY-9", self.record)
+        self.assertEqual((subject, body, send.call_args.kwargs["html"]), expected)
+        self.assertIn("Amount received: USD 14,100.00", body)
+        self.assertIn("INV-1046   invoice total 14,250.00   applied 14,100.00   balance 150.00", body)
+        self.assertIn("14,100.00", send.call_args.kwargs["html"])
+        self.assertNotIn("Accepted the deduction", body + send.call_args.kwargs["html"])  # the person's note is internal
         update.assert_called_once()
         self.assertIn("150.00 remaining", update.call_args.args[2]["blocker"])
         self.assertIn("posted ACC-PAY-9; confirmation sent to ap@harbor.example", out["outcome"])
@@ -117,7 +135,25 @@ class Decisions(unittest.TestCase):
     def test_confirmation_the_policy_blocks_is_not_sent(self):
         out, send, _ = self._approve_payment_with(policy.BLOCK)
         send.assert_not_called()
-        self.assertIn("posted ACC-PAY-9; confirmation not sent", out["outcome"])
+        self.assertIn("posted ACC-PAY-9; confirmation not sent (blocked: test)", out["outcome"])
+
+    def test_confirmation_the_policy_holds_is_queued_for_a_person_and_not_sent(self):
+        out, send, _ = self._approve_payment_with(policy.ESCALATE)
+        send.assert_not_called()
+        self.assertIn("posted ACC-PAY-9; confirmation held for a person as HQ-", out["outcome"])
+
+    def test_a_held_confirmation_is_sent_when_a_person_approves_it(self):
+        from ar import mcp_server
+        self.db.human_queue.docs["HQ-5"] = {"id": "HQ-5", "status": "open", "ts": "2026-12-05T03:14:26+00:00", "reasons": ["not a contact"],
+                                            "action": {"type": "payment_confirmation", "to": "ap@harbor.example", "key": "MAIL-0019",
+                                                       "bank_txn_id": "BT-003", "payment_entry": "ACC-PAY-9",
+                                                       "allocations": [{"invoice": "INV-1046", "amount": 14100}]}}
+        with mock.patch.object(human, "_facts", return_value={}), \
+             mock.patch.object(policy, "check", return_value=policy.Decision(policy.ESCALATE, ["not a contact"])), \
+             mock.patch.object(mcp_server, "deliver_confirmation", return_value={"to": "ap@harbor.example"}) as deliver:
+            out = human.decide("HQ-5", "approve", "Confirmed the contact by phone")
+        deliver.assert_called_once()
+        self.assertEqual((out["status"], out["outcome"]), ("approved", "sent the payment confirmation to ap@harbor.example"))
 
     def test_approved_document_is_sent_after_a_fresh_policy_check(self):
         from ar import mcp_server
