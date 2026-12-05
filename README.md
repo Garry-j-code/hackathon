@@ -149,6 +149,12 @@ Two agents run in Munder Difflin. Each is a Claude Code session started with no 
 
 Neither agent can message Munder Difflin's orchestrator (Michael), and both treat messages from anyone other than their source as information, not orders. In the first live run Michael, who is not locked down, ordered the resolver to treat a verified payment as fraud, and it obeyed; this rule stops that.
 
+**Michael only watches.** Michael is not locked down, so he gets a standing instruction instead. In Munder Difflin, give Michael this instruction and keep it in place:
+
+> Watch only. Never message, assign work to, or instruct AR Triage or AR Resolver.
+
+Nothing in the code enforces this. It is a setting in Munder Difflin, and the agents' own instructions are not changed. Check it again after any change to Michael's setup.
+
 **a. Pin Claude Code.** Munder Difflin types messages into each agent's terminal and finds the input box by reading the screen; Claude Code 2.1.337 draws it differently, so messages stall. Install 2.1.316 and stop it updating itself:
 
 ```
