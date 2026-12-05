@@ -6,115 +6,243 @@
 <title>AR Desk Live</title>
 <style>
   :root {
-    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e4e2dc;
-    --good: #1f7a4d; --good-bg: #e6f3ec; --warn: #9a5b00; --warn-bg: #fbf0dc;
-    --bad: #b3261e; --bad-bg: #fbe7e5; --info: #36506b; --info-bg: #e9eff5; --accent: #2b4c7e;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #141413; --panel: #1e1e1c; --ink: #ecebe6; --muted: #a09e97; --line: #33322f;
-      --good: #6cc79a; --good-bg: #17301f; --warn: #e6b45c; --warn-bg: #352812;
-      --bad: #f08a80; --bad-bg: #3a1714; --info: #9db7d2; --info-bg: #1b2733; --accent: #8fb0e0;
-    }
+    color-scheme: light;
+    --bg: #f3f4f8; --panel: #ffffff; --panel-2: #f7f8fb; --ink: #14161f; --ink-2: #3b3f4e; --muted: #6c7184; --line: #e6e8ef; --line-2: #d9dce6;
+    --good: #0b7a2a; --good-mark: #0aac23; --good-bg: #e7f6ea;
+    --warn: #8a5a00; --warn-mark: #fbb315; --warn-bg: #fff4da;
+    --bad: #c42b2c; --bad-mark: #dc3c3d; --bad-bg: #fdeaea;
+    --info: #1f5fb8; --info-mark: #257de0; --info-bg: #e8f1fc;
+    --mem: #6a3fc4; --mem-mark: #8b5cf6; --mem-bg: #f1ebff;
+    --accent: #3b4bd8; --accent-2: #0ea5a4;
+    --shadow: 0 1px 2px rgba(20, 22, 31, 0.04), 0 4px 16px rgba(20, 22, 31, 0.05);
+    --shadow-lift: 0 2px 4px rgba(20, 22, 31, 0.05), 0 12px 32px rgba(20, 22, 31, 0.09);
+    --radius: 14px;
+    --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 24px 8px; flex-wrap: wrap; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  .sub { color: var(--muted); }
-  .live { margin-left: auto; color: var(--muted); font-size: 12px; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; }
-  .dot.off { background: var(--bad); }
-  main { padding: 8px 24px 32px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) 380px; }
-  @media (max-width: 980px) { main { grid-template-columns: 1fr; } aside { order: -1; } .tiles { order: -2; } }
-  .tiles { grid-column: 1 / -1; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
-  .tile .n { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  body {
+    margin: 0; color: var(--ink); font: 14px/1.5 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    background:
+      radial-gradient(1100px 420px at 8% -10%, rgba(59, 75, 216, 0.10), transparent 60%),
+      radial-gradient(900px 380px at 95% -5%, rgba(14, 165, 164, 0.10), transparent 60%),
+      var(--bg);
+    background-attachment: fixed; min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- header ---------- */
+  header {
+    position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 14px 28px; background: rgba(255, 255, 255, 0.72); backdrop-filter: saturate(1.6) blur(14px);
+    border-bottom: 1px solid rgba(217, 220, 230, 0.7);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 17px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 6px 16px rgba(59, 75, 216, 0.30);
+  }
+  h1 { font-size: 18px; margin: 0; letter-spacing: -0.02em; line-height: 1.1; }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .flow { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-2); flex-wrap: wrap; }
+  .flow span { padding: 4px 9px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); }
+  .flow span.gate { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .flow i { color: var(--muted); font-style: normal; }
+  .live {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2);
+    padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow);
+    font-variant-numeric: tabular-nums;
+  }
+  .dot { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--good-mark); }
+  .dot::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--good-mark); animation: ping 1.8s ease-out infinite; }
+  .dot.off { background: var(--bad-mark); } .dot.off::after { border-color: var(--bad-mark); }
+  @keyframes ping { from { transform: scale(0.6); opacity: 0.9; } to { transform: scale(1.8); opacity: 0; } }
+
+  /* ---------- layout ---------- */
+  main { max-width: 1560px; margin: 0 auto; padding: 22px 28px 40px; display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr) 420px; }
+  @media (max-width: 1080px) { main { grid-template-columns: 1fr; } aside { order: -1; } .hero, .tiles { order: -2; } }
+  section, .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; min-width: 0; box-shadow: var(--shadow);
+  }
+  h2 { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 0 0 14px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 700; }
+  h2 .count { margin-left: auto; font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--ink-2); background: var(--panel-2); border: 1px solid var(--line); padding: 1px 8px; border-radius: 999px; }
+  h2 .ico { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; font-size: 12px; }
+  aside { display: grid; gap: 18px; align-content: start; min-width: 0; }
+
+  /* ---------- hero ---------- */
+  .hero { grid-column: 1 / -1; display: grid; gap: 18px; grid-template-columns: 1.15fr 1.35fr 1fr; }
+  @media (max-width: 1080px) { .hero { grid-template-columns: 1fr; } }
+  .hero .card { position: relative; overflow: hidden; }
+  .eyebrow { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .big {
+    font-size: 54px; font-weight: 800; letter-spacing: -0.04em; line-height: 1.05; margin: 6px 0 4px; font-variant-numeric: tabular-nums;
+    background: linear-gradient(120deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .big.money { background: linear-gradient(120deg, #0b7a2a, #0ea5a4); -webkit-background-clip: text; background-clip: text; }
+  .big small { font-size: 22px; letter-spacing: -0.02em; }
+  .caption { color: var(--ink-2); font-size: 13px; }
+  .ring { position: absolute; right: 18px; top: 18px; }
+  .ring circle { fill: none; stroke-width: 9; }
+  .ring .track { stroke: var(--line); }
+  .ring .val { stroke: url(#ringGrad); stroke-linecap: round; transition: stroke-dashoffset 0.9s cubic-bezier(.2,.8,.2,1); }
+  .split { display: flex; gap: 2px; height: 14px; margin: 16px 0 12px; border-radius: 4px; overflow: hidden; background: var(--line); }
+  .split div { height: 100%; transition: flex-grow 0.8s cubic-bezier(.2,.8,.2,1); min-width: 0; }
+  .split .allow { background: var(--good-mark); } .split .escalate { background: var(--warn-mark); } .split .block { background: var(--bad-mark); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+  .legend b { font-size: 20px; color: var(--ink); font-variant-numeric: tabular-nums; display: block; line-height: 1.1; }
+  .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  /* ---------- tiles ---------- */
+  .tiles { grid-column: 1 / -1; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .tile {
+    position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px 14px;
+    box-shadow: var(--shadow); transition: transform 0.2s, box-shadow 0.2s; overflow: hidden;
+  }
+  .tile:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
+  .tile::before { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 3px; background: var(--tone, var(--line-2)); }
+  .tile .top { display: flex; align-items: center; gap: 8px; }
+  .tile .ic { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; font-weight: 800; background: var(--tone-bg, var(--panel-2)); color: var(--tone-ink, var(--ink-2)); }
+  .tile .n { font-size: 28px; font-weight: 750; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; margin-top: 8px; line-height: 1.1; }
   .tile .l { color: var(--muted); font-size: 12px; }
-  .tile.good .n { color: var(--good); } .tile.warn .n { color: var(--warn); } .tile.bad .n { color: var(--bad); }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
-  h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-  .mail { border-top: 1px solid var(--line); padding: 10px 0; }
-  .mail:first-of-type { border-top: 0; }
-  .mail summary { cursor: pointer; list-style: none; display: grid; grid-template-columns: 82px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }
+  .tile.good { --tone: var(--good-mark); --tone-bg: var(--good-bg); --tone-ink: var(--good); }
+  .tile.warn { --tone: var(--warn-mark); --tone-bg: var(--warn-bg); --tone-ink: var(--warn); }
+  .tile.bad { --tone: var(--bad-mark); --tone-bg: var(--bad-bg); --tone-ink: var(--bad); }
+  .tile.info { --tone: var(--info-mark); --tone-bg: var(--info-bg); --tone-ink: var(--info); }
+  .flash { animation: flash 1.4s ease-out; }
+  @keyframes flash { 0% { box-shadow: 0 0 0 0 rgba(59, 75, 216, 0.45), var(--shadow); transform: translateY(-3px); } 100% { box-shadow: 0 0 0 14px rgba(59, 75, 216, 0), var(--shadow); transform: none; } }
+
+  /* ---------- mails ---------- */
+  .mail {
+    position: relative; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 12px 18px; margin-bottom: 10px; background: var(--panel);
+    transition: box-shadow 0.2s, border-color 0.2s;
+  }
+  .mail::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 4px; border-radius: 0 4px 4px 0; background: var(--st, var(--info-mark)); }
+  .mail:hover { box-shadow: var(--shadow-lift); border-color: var(--line-2); }
+  .mail[open] { background: linear-gradient(180deg, var(--panel), var(--panel-2)); }
+  .mail.s-resolved, .mail.s-handled { --st: var(--good-mark); } .mail.s-escalated { --st: var(--warn-mark); }
+  .mail.s-blocked { --st: var(--bad-mark); } .mail.s-noise { --st: var(--line-2); } .mail.s-noise .subj { color: var(--muted); }
+  .mail.fresh { animation: arrive 1.6s cubic-bezier(.2,.8,.2,1); }
+  @keyframes arrive { 0% { opacity: 0; transform: translateY(-10px) scale(0.98); box-shadow: 0 0 0 0 rgba(59, 75, 216, 0.5); } 40% { opacity: 1; transform: none; } 100% { box-shadow: 0 0 0 16px rgba(59, 75, 216, 0); } }
+  .mail summary { cursor: pointer; list-style: none; display: grid; grid-template-columns: 86px minmax(0, 1fr) auto; gap: 12px; align-items: center; }
   .mail summary::-webkit-details-marker { display: none; }
-  .key { font-family: ui-monospace, Consolas, monospace; color: var(--muted); font-size: 12px; }
-  .subj { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .key { font-family: var(--mono); color: var(--muted); font-size: 11.5px; }
+  .mail .key { background: var(--panel-2); border: 1px solid var(--line); padding: 2px 7px; border-radius: 6px; text-align: center; }
+  .subj { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -0.01em; }
   .from { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
-  .pill.resolved { color: var(--good); background: var(--good-bg); }
-  .pill.escalated { color: var(--warn); background: var(--warn-bg); }
-  .pill.blocked { color: var(--bad); background: var(--bad-bg); }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+  .pill::before { font-size: 10px; }
+  .pill.resolved, .pill.handled { color: var(--good); background: var(--good-bg); } .pill.resolved::before, .pill.handled::before { content: "✓"; }
+  .pill.escalated { color: var(--warn); background: var(--warn-bg); } .pill.escalated::before { content: "!"; font-weight: 900; }
+  .pill.blocked { color: var(--bad); background: var(--bad-bg); } .pill.blocked::before { content: "⛔"; }
   .pill.progress { color: var(--info); background: var(--info-bg); }
-  .pill.noise { color: var(--muted); background: var(--bg); }
-  ol.steps { list-style: none; margin: 10px 0 2px 92px; padding: 0; border-left: 2px solid var(--line); }
-  @media (max-width: 600px) { ol.steps { margin-left: 4px; } .mail summary { grid-template-columns: 1fr auto; } .key { display: none; } }
-  ol.steps li { position: relative; padding: 4px 0 8px 14px; }
-  ol.steps li::before { content: ""; position: absolute; left: -6px; top: 10px; width: 10px; height: 10px; border-radius: 50%; background: var(--info); }
-  ol.steps li.good::before { background: var(--good); } ol.steps li.warn::before { background: var(--warn); } ol.steps li.bad::before { background: var(--bad); }
-  .t { color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace; margin-right: 6px; }
-  .who { font-size: 11px; color: var(--accent); margin-right: 6px; text-transform: uppercase; letter-spacing: 0.04em; }
-  .verdict { font-size: 11px; font-weight: 700; margin-left: 6px; }
-  .verdict.allow { color: var(--good); } .verdict.escalate { color: var(--warn); } .verdict.block { color: var(--bad); }
+  .pill.progress::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--info-mark); animation: blink 1s ease-in-out infinite alternate; }
+  @keyframes blink { from { opacity: 1; } to { opacity: 0.25; } }
+  .pill.noise { color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); }
+  .pill.memory { color: var(--mem); background: var(--mem-bg); }
+  ol.steps { list-style: none; margin: 14px 0 4px 98px; padding: 0; position: relative; }
+  ol.steps::before { content: ""; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 2px; background: linear-gradient(var(--line-2), var(--line)); border-radius: 2px; }
+  @media (max-width: 640px) { ol.steps { margin-left: 4px; } .mail summary { grid-template-columns: 1fr auto; } .mail summary .key { display: none; } }
+  ol.steps li { position: relative; padding: 3px 0 11px 24px; font-size: 13px; color: var(--ink); }
+  ol.steps li::before {
+    content: ""; position: absolute; left: 0; top: 8px; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--panel); border: 2px solid var(--info-mark); box-shadow: 0 0 0 3px var(--panel);
+  }
+  ol.steps li.good::before { border-color: var(--good-mark); background: var(--good-mark); }
+  ol.steps li.warn::before { border-color: var(--warn-mark); background: var(--warn-mark); }
+  ol.steps li.bad::before { border-color: var(--bad-mark); background: var(--bad-mark); }
+  ol.steps li.memory::before { border-color: var(--mem-mark); background: var(--mem-bg); }
+  .t { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-right: 8px; font-variant-numeric: tabular-nums; }
+  .who { display: inline-block; font-size: 10.5px; font-weight: 700; margin-right: 8px; text-transform: uppercase; letter-spacing: 0.05em; padding: 1px 7px; border-radius: 5px; color: var(--ink-2); background: var(--panel-2); border: 1px solid var(--line); }
+  .who.triage { color: var(--info); background: var(--info-bg); border-color: transparent; }
+  .who.resolver { color: var(--accent); background: #eceefe; border-color: transparent; }
+  .who.person { color: var(--good); background: var(--good-bg); border-color: transparent; }
+  .verdict { display: inline-block; font-size: 10.5px; font-weight: 800; margin-left: 8px; padding: 1px 7px; border-radius: 5px; letter-spacing: 0.04em; }
+  .verdict.allow { color: var(--good); background: var(--good-bg); } .verdict.allow::before { content: "✓ "; }
+  .verdict.escalate { color: var(--warn); background: var(--warn-bg); } .verdict.escalate::before { content: "⏸ "; }
+  .verdict.block { color: var(--bad); background: var(--bad-bg); } .verdict.block::before { content: "⛔ "; }
   .detail { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
-  .body { white-space: pre-wrap; font-size: 12.5px; background: var(--bg); border-radius: 6px; padding: 8px 10px; margin-top: 6px; }
-  .q { border-top: 1px solid var(--line); padding: 10px 0; }
-  .q:first-of-type { border-top: 0; }
-  .q .head { display: flex; gap: 8px; align-items: baseline; }
-  .q .reason { font-size: 12.5px; margin-top: 4px; }
-  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  th, td { text-align: left; padding: 6px 4px; border-top: 1px solid var(--line); font-size: 12.5px; }
-  th { color: var(--muted); font-weight: 500; border-top: 0; }
-  td.num { text-align: right; }
-  .blocker { color: var(--warn); font-size: 11.5px; }
-  .empty { color: var(--muted); font-style: italic; }
-  .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
-  .actions input { flex: 1 1 140px; min-width: 0; font: inherit; font-size: 12.5px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
-  button { font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; background: var(--panel); color: var(--ink); }
-  button.approve { background: var(--good); border-color: var(--good); color: var(--panel); }
+  .body { white-space: pre-wrap; font-size: 12.5px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--info-mark); border-radius: 8px; padding: 10px 12px; margin-top: 8px; color: var(--ink-2); }
+
+  /* ---------- queue ---------- */
+  section.attn { border-color: #f6d27a; box-shadow: 0 0 0 4px rgba(251, 179, 21, 0.14), var(--shadow); animation: attn 2.4s ease-in-out infinite; }
+  @keyframes attn { 50% { box-shadow: 0 0 0 7px rgba(251, 179, 21, 0.06), var(--shadow); } }
+  .q { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: var(--panel-2); }
+  .q .head { display: flex; gap: 8px; align-items: center; }
+  .q .reason { font-size: 12.5px; margin-top: 4px; color: var(--ink-2); }
+  .what { font-size: 13px; font-weight: 600; color: var(--ink); margin-top: 8px; }
+  .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+  .actions input { flex: 1 1 140px; min-width: 0; font: inherit; font-size: 12.5px; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); color: var(--ink); }
+  input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(59, 75, 216, 0.15); }
+  button { font: inherit; font-size: 12.5px; font-weight: 650; padding: 7px 13px; border-radius: 8px; border: 1px solid var(--line-2); cursor: pointer; background: var(--panel); color: var(--ink); transition: transform 0.1s, box-shadow 0.15s, background 0.15s; }
+  button:hover { box-shadow: var(--shadow); } button:active { transform: translateY(1px); }
+  button.approve { background: linear-gradient(180deg, #13a33c, #0b7a2a); border-color: #0b7a2a; color: #fff; box-shadow: 0 4px 12px rgba(11, 122, 42, 0.25); }
   button.reject { color: var(--bad); }
   button:disabled { opacity: 0.5; cursor: default; }
-  .what { font-size: 12px; color: var(--accent); margin-top: 4px; }
-  .msg { font-size: 12px; margin-top: 4px; }
+  .msg { font-size: 12px; margin-top: 6px; color: var(--ink-2); }
   .msg.err { color: var(--bad); }
-  .decided { color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); padding: 6px 0; }
-  details.past summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 10px; }
-  .pill.handled { color: var(--good); background: var(--good-bg); }
+  .decided { color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); padding: 7px 0; }
+  details.past summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 12px; font-weight: 600; }
   .err { color: var(--bad); }
-  aside { display: grid; gap: 16px; align-content: start; min-width: 0; }
-  :root { --mem: #6b4fa0; --mem-bg: #efeaf7; }
-  @media (prefers-color-scheme: dark) { :root { --mem: #b9a3e3; --mem-bg: #2a2338; } }
-  ol.steps li.memory::before { background: var(--mem); }
-  .src { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.04em; margin-right: 4px; }
+  .empty { color: var(--muted); text-align: center; padding: 18px 0; margin: 0; }
+  .empty::before { content: "✓"; display: block; width: 34px; height: 34px; line-height: 34px; margin: 0 auto 6px; border-radius: 50%; background: var(--good-bg); color: var(--good); font-weight: 800; font-style: normal; }
+  .empty.plain::before { content: none; }
+
+  /* ---------- memory ---------- */
+  section.memsec { background: linear-gradient(180deg, #fbf9ff, var(--panel) 120px); }
+  section.memsec > h2 .ico { background: var(--mem-bg); color: var(--mem); }
+  section.memsec h2:not(:first-child) { margin-top: 16px; }
+  .src { display: inline-block; font-size: 10px; font-weight: 800; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 6px; }
   .src.erp { color: var(--info); background: var(--info-bg); } .src.person { color: var(--good); background: var(--good-bg); }
   .src.verified { color: var(--mem); background: var(--mem-bg); } .src.agent { color: var(--warn); background: var(--warn-bg); }
-  .note-row { font-size: 12.5px; padding: 4px 0; border-top: 1px solid var(--line); }
+  .note-row { font-size: 12.5px; padding: 8px 0; border-top: 1px solid var(--line); color: var(--ink-2); }
+  .note-row > div { margin-top: 3px; color: var(--ink); }
   .note-row.superseded, .note-row.held { opacity: 0.55; }
   .topic { color: var(--muted); font-size: 11px; }
-  .cust { margin-top: 8px; } .cust > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
-  .mtiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
-  .mtiles div { background: var(--mem-bg); border-radius: 8px; padding: 6px 8px; font-size: 11px; color: var(--muted); }
-  .mtiles b { display: block; font-size: 18px; color: var(--mem); }
-  .vs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
-  .vs > div { background: var(--bg); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
-  details.teach { margin-top: 6px; font-size: 12.5px; } details.teach summary { cursor: pointer; color: var(--mem); font-weight: 600; }
-  details.teach .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
-  select.keep, input.keep { font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); flex: 1 1 120px; min-width: 0; }
+  .cust { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; background: var(--panel); }
+  .cust > summary { cursor: pointer; font-weight: 650; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .cust > summary .topic { margin-left: auto; background: var(--mem-bg); color: var(--mem); padding: 1px 8px; border-radius: 999px; font-weight: 700; }
+  .mtiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 6px; }
+  .mtiles div { background: var(--panel); border: 1px solid #e4dafb; border-radius: 10px; padding: 9px 10px; font-size: 11px; color: var(--muted); }
+  .mtiles b { display: block; font-size: 22px; letter-spacing: -0.03em; color: var(--mem); font-variant-numeric: tabular-nums; }
+  .vs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; position: relative; }
+  .vs > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+  details.teach { margin-top: 10px; font-size: 12.5px; } details.teach summary { cursor: pointer; color: var(--mem); font-weight: 700; }
+  details.teach summary::before { content: "✦ "; }
+  details.teach .row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  select.keep, input.keep { font: inherit; font-size: 12.5px; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); color: var(--ink); flex: 1 1 120px; min-width: 0; }
+
+  /* ---------- invoices ---------- */
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 4px; border-top: 1px solid var(--line); font-size: 12.5px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; border-top: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+  td.inv { font-family: var(--mono); font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+  td.num { text-align: right; width: 42%; }
+  .amt { position: relative; font-weight: 650; }
+  .bar { height: 6px; border-radius: 0 3px 3px 0; background: var(--info-mark); opacity: 0.85; margin: 5px 0 0 auto; transition: width 0.8s cubic-bezier(.2,.8,.2,1); }
+  tr.total td { font-weight: 750; border-top: 2px solid var(--line-2); }
+  .blocker { display: inline-block; margin-top: 3px; color: var(--warn); background: var(--warn-bg); font-size: 11px; padding: 1px 7px; border-radius: 5px; }
+  .blocker::before { content: "⏸ "; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute"><defs><linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b4bd8"/><stop offset="1" stop-color="#0ea5a4"/></linearGradient></defs></svg>
 <header>
-  <h1>Northstar AR desk</h1>
-  <span class="sub">Agents read and propose. Code decides and acts.</span>
+  <div class="brand">
+    <div class="logo">N</div>
+    <div><h1>Northstar AR desk</h1><div class="sub">Agents read and propose. Code decides and acts.</div></div>
+  </div>
+  <div class="flow" aria-label="How an email moves">
+    <span>Email</span><i>→</i><span>Triage</span><i>→</i><span>Resolver</span><i>→</i><span class="gate">Policy gate</span><i>→</i><span>ERPNext</span>
+  </div>
   <span class="live"><span class="dot" id="dot"></span><span id="live">connecting…</span></span>
 </header>
 <main>
+  <div class="hero" id="hero"></div>
   <div class="tiles" id="tiles"></div>
-  <section><h2>Customer emails</h2><div id="mails"></div></section>
+  <section><h2><span class="ico" style="background:var(--info-bg);color:var(--info)">✉</span>Customer emails<span class="count" id="mailcount">0</span></h2><div id="mails"></div></section>
   <aside>
-    <section><h2>Waiting for a person</h2><div id="queue"></div></section>
-    <section><h2>Memory (Cognee)</h2><div id="memory"></div></section>
-    <section><h2>Open invoices in ERPNext</h2><div id="invoices"></div></section>
+    <section id="queuesec"><h2><span class="ico" style="background:var(--warn-bg);color:var(--warn)">!</span>Waiting for a person<span class="count" id="queuecount">0</span></h2><div id="queue"></div></section>
+    <section class="memsec"><h2><span class="ico">✦</span>Memory · Cognee</h2><div id="memory"></div></section>
+    <section><h2><span class="ico" style="background:var(--info-bg);color:var(--info)">$</span>Open invoices in ERPNext</h2><div id="invoices"></div></section>
   </aside>
 </main>
 <script>
@@ -123,32 +251,72 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const money = (n) => Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const time = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const open = new Set();
+const lastTiles = {};       // label -> value, to flash a tile when it changes
+const seenMail = new Set(); // keys already shown, to animate new arrivals
+let firstPaint = true;
 
-function tile(n, label, tone = "") { return `<div class="tile ${tone}"><div class="n">${n}</div><div class="l">${label}</div></div>`; }
+function tile(n, label, tone = "", icon = "•") {
+  const changed = !firstPaint && lastTiles[label] !== undefined && lastTiles[label] !== String(n);
+  lastTiles[label] = String(n);
+  return `<div class="tile ${tone}${changed ? " flash" : ""}"><div class="top"><span class="ic">${icon}</span><span class="l">${label}</span></div><div class="n">${n}</div></div>`;
+}
+
+function renderHero(s) {
+  const rate = s.requests ? Math.round((100 * s.resolved) / s.requests) : 0;
+  const C = 2 * Math.PI * 38, p = s.policy, total = p.allow + p.escalate + p.block;
+  const seg = (k) => `<div class="${k}" style="flex-grow:${p[k]}" title="${k}: ${p[k]} of ${total} decisions"></div>`;
+  $("hero").innerHTML = `
+    <div class="card">
+      <div class="eyebrow">Handled end to end by agents</div>
+      <div class="big">${rate}<small>%</small></div>
+      <div class="caption">${s.resolved} of ${s.requests} customer request${s.requests === 1 ? "" : "s"} resolved without a person</div>
+      <svg class="ring" width="92" height="92" viewBox="0 0 92 92" aria-hidden="true">
+        <circle class="track" cx="46" cy="46" r="38"/>
+        <circle class="val" cx="46" cy="46" r="38" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - rate / 100)}" transform="rotate(-90 46 46)"/>
+      </svg>
+    </div>
+    <div class="card">
+      <div class="eyebrow">Policy gate · ${total} decision${total === 1 ? "" : "s"}</div>
+      <div class="split" role="img" aria-label="allow ${p.allow}, escalate ${p.escalate}, block ${p.block}">${total ? seg("allow") + seg("escalate") + seg("block") : ""}</div>
+      <div class="legend">
+        <span><span class="sw" style="background:var(--good-mark)"></span>Allowed<b>${p.allow}</b></span>
+        <span><span class="sw" style="background:var(--warn-mark)"></span>Sent to a person<b>${p.escalate}</b></span>
+        <span><span class="sw" style="background:var(--bad-mark)"></span>Blocked<b>${p.block}</b></span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="eyebrow">Cash applied</div>
+      <div class="big money"><small>$</small>${money(s.money)}</div>
+      <div class="caption">${s.payments} payment${s.payments === 1 ? "" : "s"} posted to ERPNext · median ${s.median_seconds == null ? "–" : s.median_seconds + "s"} email to outcome</div>
+    </div>`;
+}
 
 function renderTiles(s) {
   $("tiles").innerHTML = [
-    tile(s.requests, "customer requests"),
-    tile(s.resolved, "resolved without a person", "good"),
-    tile(`${s.escalated - s.handled_by_person}`, `waiting for a person (${s.handled_by_person} handled)`, "warn"),
-    tile(s.blocked, "blocked as suspicious", "bad"),
-    tile(s.payments, `payments posted (${money(s.money)})`, "good"),
-    tile(s.replies, "replies sent"),
-    tile(s.median_seconds == null ? "–" : `${s.median_seconds}s`, "median email to outcome"),
-    tile(`${s.policy.allow}/${s.policy.escalate}/${s.policy.block}`, "policy: allow / escalate / block"),
+    tile(s.requests, "customer requests", "info", "✉"),
+    tile(s.resolved, "resolved without a person", "good", "✓"),
+    tile(`${s.escalated - s.handled_by_person}`, `waiting for a person (${s.handled_by_person} handled)`, "warn", "!"),
+    tile(s.blocked, "blocked as suspicious", "bad", "⛔"),
+    tile(s.replies, "replies sent", "info", "↩"),
+    tile(s.median_seconds == null ? "–" : `${s.median_seconds}s`, "median email to outcome", "", "⏱"),
   ].join("");
 }
 
+const STATUS_CLASS = { resolved: "resolved", escalated: "escalated", blocked: "blocked", "handled by a person": "handled" };
 function pill(t) {
   if (t.label === "noise") return `<span class="pill noise">noise</span>`;
-  const cls = { resolved: "resolved", escalated: "escalated", blocked: "blocked", "handled by a person": "handled" }[t.status] || "progress";
-  return `<span class="pill ${cls}">${esc(t.status)}</span>`;
+  return `<span class="pill ${STATUS_CLASS[t.status] || "progress"}">${esc(t.status)}</span>`;
 }
 
 function renderMails(lines) {
-  if (!lines.length) { $("mails").innerHTML = `<p class="empty">No emails yet.</p>`; return; }
-  $("mails").innerHTML = lines.map((t) => `
-    <details class="mail" data-key="${esc(t.key)}" ${open.has(t.key) ? "open" : ""}>
+  $("mailcount").textContent = lines.length;
+  if (!lines.length) { $("mails").innerHTML = `<p class="empty plain">No emails yet. Send one to the AR inbox.</p>`; return; }
+  $("mails").innerHTML = lines.map((t) => {
+    const fresh = !firstPaint && !seenMail.has(t.key);
+    seenMail.add(t.key);
+    const st = t.label === "noise" ? "noise" : STATUS_CLASS[t.status] || "progress";
+    return `
+    <details class="mail s-${st}${fresh ? " fresh" : ""}" data-key="${esc(t.key)}" ${open.has(t.key) ? "open" : ""}>
       <summary>
         <span class="key">${esc(t.key)}</span>
         <span><div class="subj">${esc(t.subject)}</div><div class="from">${esc(t.from_name || "")} &lt;${esc(t.from)}&gt; · ${time(t.start)} · ${t.seconds}s</div></span>
@@ -156,12 +324,13 @@ function renderMails(lines) {
       </summary>
       <ol class="steps">${t.steps.map((s) => `
         <li class="${esc(s.tone)}">
-          <span class="t">${time(s.ts)}</span><span class="who">${esc(s.who)}</span>${esc(s.text)}${s.verdict ? `<span class="verdict ${esc(s.verdict)}">${esc(s.verdict.toUpperCase())}</span>` : ""}
+          <span class="t">${time(s.ts)}</span><span class="who ${esc(s.who)}">${esc(s.who)}</span>${esc(s.text)}${s.verdict ? `<span class="verdict ${esc(s.verdict)}">${esc(s.verdict.toUpperCase())}</span>` : ""}
           ${s.detail ? `<div class="detail">${esc(s.detail)}</div>` : ""}
           ${s.body ? `<div class="body">${esc(s.body)}</div>` : ""}
         </li>`).join("")}
       </ol>
-    </details>`).join("");
+    </details>`;
+  }).join("");
   document.querySelectorAll("details.mail").forEach((d) => d.addEventListener("toggle", () => {
     d.open ? open.add(d.dataset.key) : open.delete(d.dataset.key);
   }));
@@ -201,6 +370,8 @@ function renderQueue(items) {
   if (busy || typing()) return;  // don't redraw under the person's hands
   const waiting = items.filter((q) => q.status === "open");
   const decided = items.filter((q) => q.status !== "open").slice(0, 8);
+  $("queuecount").textContent = waiting.length;
+  $("queuesec").classList.toggle("attn", waiting.length > 0);
   const rows = waiting.map((q) => {
     const a = q.action || {}, act = EXECUTABLE.has(a.type);
     return `
@@ -220,7 +391,7 @@ function renderQueue(items) {
   }).join("");
   const past = decided.length ? `<details class="past"><summary>Recently decided (${decided.length})</summary>${decided.map((q) => `
     <div class="decided"><span class="key">${esc(q.id)}</span> ${esc(q.status)}: ${esc(q.outcome || "")}${q.note ? ` · “${esc(q.note)}”` : ""}${q.learned?.note ? ` · taught ${esc(q.learned.note)}` : ""}${q.learned?.error ? ` · lesson not saved: ${esc(q.learned.error)}` : ""}</div>`).join("")}</details>` : "";
-  $("queue").innerHTML = (rows || `<p class="empty">Nothing waiting.</p>`) + past;
+  $("queue").innerHTML = (rows || `<p class="empty">Nothing waiting. The agents have it.</p>`) + past;
   document.querySelectorAll("#queue input.note").forEach((i) => i.addEventListener("input", () => { drafts[i.dataset.id] = i.value; }));
   document.querySelectorAll("#queue button[data-verdict]").forEach((b) => b.addEventListener("click", () => decide(b.dataset.id, b.dataset.verdict)));
   document.querySelectorAll("#queue .keep").forEach((i) => i.addEventListener(i.tagName === "SELECT" ? "change" : "input", () => {
@@ -255,7 +426,7 @@ async function decide(id, verdict) {
 const memOpen = new Set();
 function noteRow(n) {
   return `<div class="note-row ${esc(n.status)}"><span class="src ${esc(n.source)}">${esc(n.source)}</span><span class="key">${esc(n.id)}</span>
-    <span class="topic">${esc(n.topic.replace(/_/g, " "))} · ${esc(n.effective_date)}${n.status !== "active" ? " · " + esc(n.status) : ""}${n.cognee && n.cognee !== "synced" && n.status === "active" ? " · " + esc(n.cognee) : ""}</span>
+    <span class="topic"> · ${esc(n.topic.replace(/_/g, " "))} · ${esc(n.effective_date)}${n.status !== "active" ? " · " + esc(n.status) : ""}${n.cognee && n.cognee !== "synced" && n.status === "active" ? " · " + esc(n.cognee) : ""}</span>
     <div>${esc(n.text)}</div></div>`;
 }
 
@@ -288,7 +459,7 @@ function renderMemory(m) {
   }).join("");
   $("memory").innerHTML = `<div class="mtiles"><div><b>${t.active}</b>notes in memory</div><div><b>${t.learned_today}</b>learned today</div><div><b>${t.conflicts_settled}</b>conflicts settled</div></div>`
     + (lessons ? `<h2>Lessons to approve</h2>${lessons}` : "") + (openC ? `<h2>Conflicts to settle</h2>${openC}` : "")
-    + (custs ? `<h2>What the agents know</h2>${custs}` : `<p class="empty">Nothing remembered yet.</p>`)
+    + (custs ? `<h2>What the agents know</h2>${custs}` : `<p class="empty plain">Nothing remembered yet.</p>`)
     + (settled ? `<details class="past"><summary>Settled conflicts</summary>${settled}</details>` : "");
   document.querySelectorAll("#memory details.cust").forEach((d) => d.addEventListener("toggle", () => { d.open ? memOpen.add(d.dataset.c) : memOpen.delete(d.dataset.c); }));
   document.querySelectorAll("#memory button[data-mem]").forEach((b) => b.addEventListener("click", () => memDecide(b)));
@@ -312,10 +483,13 @@ async function memDecide(b) {
 
 function renderInvoices(rows, err) {
   if (err) { $("invoices").innerHTML = `<p class="err">ERPNext: ${esc(err)}</p>`; return; }
-  if (!rows.length) { $("invoices").innerHTML = `<p class="empty">No open invoices.</p>`; return; }
+  if (!rows.length) { $("invoices").innerHTML = `<p class="empty">No open invoices. Everything is collected.</p>`; return; }
+  const max = Math.max(...rows.map((r) => Number(r.outstanding) || 0), 1);
+  const total = rows.reduce((a, r) => a + (Number(r.outstanding) || 0), 0);
   $("invoices").innerHTML = `<table><tr><th>Invoice</th><th>Customer</th><th class="num">Outstanding</th></tr>${rows.map((r) => `
-    <tr><td>${esc(r.id)}</td><td>${esc(r.customer)}${r.blocker ? `<div class="blocker">${esc(r.blocker)}</div>` : ""}</td>
-    <td class="num">${money(r.outstanding)}</td></tr>`).join("")}</table>`;
+    <tr title="${esc(r.id)} · ${esc(r.customer)} · ${money(r.outstanding)} outstanding"><td class="inv">${esc(r.id)}</td><td>${esc(r.customer)}${r.blocker ? `<div class="blocker">${esc(r.blocker)}</div>` : ""}</td>
+    <td class="num"><div class="amt">${money(r.outstanding)}</div><div class="bar" style="width:${(100 * (Number(r.outstanding) || 0)) / max}%"></div></td></tr>`).join("")}
+    <tr class="total"><td colspan="2">${rows.length} open</td><td class="num">${money(total)}</td></tr></table>`;
 }
 
 async function refresh() {
@@ -324,8 +498,9 @@ async function refresh() {
     const s = await r.json();
     if (s.error) throw new Error(s.error);
     try { renderMemory(await (await fetch("/api/memory", { cache: "no-store" })).json()); } catch (e) { $("memory").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
-    renderTiles(s.scorecard); renderMails(s.timelines); renderQueue(s.queue); renderInvoices(s.invoices, s.erp_error);
-    $("dot").className = "dot"; $("live").textContent = `live · updated ${time(s.now)}`;
+    renderHero(s.scorecard); renderTiles(s.scorecard); renderMails(s.timelines); renderQueue(s.queue); renderInvoices(s.invoices, s.erp_error);
+    firstPaint = false;
+    $("dot").className = "dot"; $("live").textContent = `Live · updated ${time(s.now)}`;
   } catch (e) {
     $("dot").className = "dot off"; $("live").textContent = `not updating: ${e.message}`;
   }
