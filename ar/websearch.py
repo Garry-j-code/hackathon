@@ -1,6 +1,6 @@
 """Web check of a sender's company and domain, using the You.com search API.
 
-Only the tool server calls this (a new check_sender tool in ar/mcp_server.py); agents never hold the key.
+Only the tool server calls this (the check_sender tool in ar/tools/mail.py); agents never hold the key.
 Only the company name and the sender's domain leave the machine, never the email body, amounts or invoice ids.
 Reads: domain and company from the tool call, YDC_API_KEY. Writes: one web_check line in logs/events.jsonl.
 """

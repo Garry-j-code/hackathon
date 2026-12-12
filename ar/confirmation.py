@@ -1,7 +1,7 @@
 """The payment confirmation email, built only from ERPNext and bank-feed values.
 
 Nothing an agent wrote and nothing from the customer's email text goes into it. Code sends it, right after
-a payment is posted in ERPNext (see ar.mcp_server.send_payment_confirmation); an agent never writes a
+a payment is posted in ERPNext (see ar.tools.mail.send_payment_confirmation); an agent never writes a
 confirmation itself. The wording lives in ar/templates/: payment_confirmation.html and .txt, with
 {{name}} placeholders, and payment_confirmation_row.html for each invoice row.
 """

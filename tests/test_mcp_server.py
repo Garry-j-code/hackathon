@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from ar import closure, documents, events, mailbox, mcp_server
+from ar.tools import context, lookups, mail, registry
 from ar.erp import ErpError
 
 
@@ -59,10 +60,10 @@ class ToolServer(unittest.TestCase):
             mock.patch.object(mailbox, "MAILBOX", self.tmp / "mailbox"),
             mock.patch.object(events, "LOG_DIR", self.tmp / "logs"),
             mock.patch.object(events, "EVENTS", self.tmp / "logs" / "events.jsonl"),
-            mock.patch.object(mcp_server, "HUMAN_QUEUE", self.tmp / "logs" / "human_queue.jsonl"),
-            mock.patch.object(mcp_server, "_erp", FakeErp()),
-            mock.patch.object(mcp_server, "HIVE_ROOT", str(self.tmp / "hive")),
-            mock.patch.object(mcp_server, "AGENT_DIR", str(self.tmp / "hive" / "agents" / "a1")),
+            mock.patch.object(context, "HUMAN_QUEUE", self.tmp / "logs" / "human_queue.jsonl"),
+            mock.patch.object(context, "_erp", FakeErp()),
+            mock.patch.object(context, "HIVE_ROOT", str(self.tmp / "hive")),
+            mock.patch.object(context, "AGENT_DIR", str(self.tmp / "hive" / "agents" / "a1")),
         ]
         for p in patches:
             p.start()
@@ -75,12 +76,12 @@ class ToolServer(unittest.TestCase):
         mailbox._save(record)
 
     def call(self, tool, /, **args):
-        return mcp_server.TOOLS[tool][0](args)
+        return registry.TOOLS[tool][0](args)
 
     def test_roles_only_expose_their_tools(self):
-        self.assertNotIn("send_email", mcp_server.ROLES["triage"])
-        self.assertIn("send_email", mcp_server.ROLES["resolver"])
-        self.assertNotIn("classify_email", mcp_server.ROLES["resolver"])
+        self.assertNotIn("send_email", registry.ROLES["triage"])
+        self.assertIn("send_email", registry.ROLES["resolver"])
+        self.assertNotIn("classify_email", registry.ROLES["resolver"])
 
     def test_read_email_says_whose_contact_the_sender_is(self):
         shown = json.loads(self.call("read_email", key="MAIL-0001").split("\n\n--- EMAIL BODY")[0])
@@ -113,7 +114,7 @@ class ToolServer(unittest.TestCase):
         self.assertTrue((self.tmp / "logs" / "human_queue.jsonl").exists())
 
     def test_blocked_send_raises(self):
-        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError):
+        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(context.ToolError):
             self.call("send_email", to="ap@summit.example", subject="Paid", body="We have received your payment.", reason="x")
         sent.assert_not_called()
 
@@ -131,18 +132,18 @@ class ToolServer(unittest.TestCase):
         self.assertIn("Sent to ap@summit.example", out)
 
     def test_send_without_reply_to_key_is_refused(self):
-        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError) as ctx:
+        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(context.ToolError) as ctx:
             self.call("send_email", to="ap@summit.example", subject="Hello", body="Hello, a quick question.", reason="x")
         sent.assert_not_called()
         self.assertIn("reply_to_key", str(ctx.exception))
 
     def test_send_to_a_key_that_is_not_saved_is_refused(self):
-        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError):
+        with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(context.ToolError):
             self.call("send_email", to="ap@summit.example", subject="Hello", body="Hello.", reply_to_key="MAIL-9999", reason="x")
         sent.assert_not_called()
 
     def test_reply_to_key_is_required_in_the_send_email_schema(self):
-        schema = mcp_server.TOOLS["send_email"][2]
+        schema = registry.TOOLS["send_email"][2]
         self.assertIn("reply_to_key", schema["required"])
         self.assertIn("reply_to_key", schema["properties"])
 
@@ -198,7 +199,7 @@ class ToolServer(unittest.TestCase):
 
     def _already_posted(self):
         """INV-1042 was paid by BT-001 earlier: ERPNext holds ACC-PAY-0001 and can find it by invoice."""
-        erp = mcp_server._erp
+        erp = context._erp
         erp.payment_entries["ACC-PAY-0001"] = {"name": "ACC-PAY-0001", "docstatus": 1, "party": "Summit Chemical", "reference_no": "BT-001",
                                                "references": [{"reference_doctype": "Sales Invoice", "reference_name": "INV-1042", "allocated_amount": 22400.0}]}
         erp.invoices["INV-1042"]["outstanding"] = 0.0
@@ -213,7 +214,7 @@ class ToolServer(unittest.TestCase):
         self._already_posted()
         with mock.patch.object(mailbox, "send_email", return_value={"to": "ap@summit.example"}) as send:
             out = self.call("resend_payment_confirmation", key="MAIL-0001", invoice="inv-1042")
-            with self.assertRaisesRegex(mcp_server.ToolError, "already re-sent"):
+            with self.assertRaisesRegex(context.ToolError, "already re-sent"):
                 self.call("resend_payment_confirmation", key="MAIL-0001", invoice="INV-1042")
         send.assert_called_once()
         to, subject, text, reply_to = send.call_args.args
@@ -225,7 +226,7 @@ class ToolServer(unittest.TestCase):
 
     def test_no_confirmation_is_resent_for_an_invoice_with_no_posted_payment(self):
         self._already_posted()
-        with mock.patch.object(mailbox, "send_email") as send, self.assertRaisesRegex(mcp_server.ToolError, "no posted payment for INV-1049"):
+        with mock.patch.object(mailbox, "send_email") as send, self.assertRaisesRegex(context.ToolError, "no posted payment for INV-1049"):
             self.call("resend_payment_confirmation", key="MAIL-0001", invoice="INV-1049")
         send.assert_not_called()
 
@@ -238,8 +239,8 @@ class ToolServer(unittest.TestCase):
         self.assertIn("held for a person", out)
 
     def test_only_the_resolver_can_resend_a_confirmation(self):
-        self.assertIn("resend_payment_confirmation", mcp_server.ROLES["resolver"])
-        self.assertNotIn("resend_payment_confirmation", mcp_server.ROLES["triage"])
+        self.assertIn("resend_payment_confirmation", registry.ROLES["resolver"])
+        self.assertNotIn("resend_payment_confirmation", registry.ROLES["triage"])
 
     def test_a_payment_with_no_email_to_answer_posts_but_sends_no_confirmation(self):
         with self.posting() as post, mock.patch.object(mailbox, "send_email") as send:
@@ -258,11 +259,11 @@ class ToolServer(unittest.TestCase):
         self.assertIn("Confirmation not sent (blocked: Payment Entry 'ACC-PAY-0001' does not exist", out)
 
     def test_a_confirmation_that_lists_an_invoice_the_payment_entry_does_not_cover_is_blocked(self):
-        mcp_server._erp.payment_entries["ACC-PAY-0001"] = {"name": "ACC-PAY-0001", "docstatus": 1, "party": "Summit Chemical",
+        context._erp.payment_entries["ACC-PAY-0001"] = {"name": "ACC-PAY-0001", "docstatus": 1, "party": "Summit Chemical",
                                                            "references": [{"reference_name": "INV-1043", "allocated_amount": 22400.0}]}
         txn = {"id": "BT-001", "date": "2026-12-01", "amount": 22400.0}
         with mock.patch.object(mailbox, "send_email") as send:
-            note = mcp_server.send_payment_confirmation("MAIL-0001", txn, [{"invoice": "INV-1042", "amount": 22400.0}], "ACC-PAY-0001")
+            note = mail.send_payment_confirmation("MAIL-0001", txn, [{"invoice": "INV-1042", "amount": 22400.0}], "ACC-PAY-0001")
         send.assert_not_called()
         self.assertIn("blocked", note)
         self.assertIn("INV-1042 is not among the invoices", note)
@@ -287,7 +288,7 @@ class ToolServer(unittest.TestCase):
 
     def test_the_demo_payment_posts_by_itself_with_the_default_limit(self):
         with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": ""}):  # blank means the default
-            self.assertEqual(mcp_server.max_auto_payment(), 25000.0)
+            self.assertEqual(lookups.max_auto_payment(), 25000.0)
             with self.posting() as post:
                 out = self.propose()  # BT-001, 22,400.00
         post.assert_called_once()
@@ -307,8 +308,8 @@ class ToolServer(unittest.TestCase):
 
     def test_a_bad_limit_setting_is_refused_with_a_clear_message(self):
         for bad in ("lots", "nan", "inf", "-5"):
-            with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": bad}), self.assertRaises(mcp_server.ToolError) as ctx:
-                mcp_server.max_auto_payment()
+            with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": bad}), self.assertRaises(context.ToolError) as ctx:
+                lookups.max_auto_payment()
             self.assertIn("AR_MAX_AUTO_PAYMENT", str(ctx.exception))
 
     def test_split_wire_is_posted_with_explicit_allocations(self):
@@ -324,22 +325,22 @@ class ToolServer(unittest.TestCase):
         self.assertIn("Escalated", out)
 
     def test_used_transaction_is_blocked(self):
-        with mock.patch.object(closure, "post_payment") as post, self.assertRaises(mcp_server.ToolError):
+        with mock.patch.object(closure, "post_payment") as post, self.assertRaises(context.ToolError):
             self.call("propose_payment", bank_txn_id="BT-005", allocations=[{"invoice": "INV-1049", "amount": 6980}], reason="claim")
         post.assert_not_called()
 
     def test_an_agent_written_confirmation_is_blocked_even_when_money_was_applied(self):
         mailbox.annotate("MAIL-0001", invoices=["INV-1042"])
         for outstanding in (22400.0, 0.0):  # before and after the money is applied
-            mcp_server._erp.invoices["INV-1042"]["outstanding"] = outstanding
-            with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError) as ctx:
+            context._erp.invoices["INV-1042"]["outstanding"] = outstanding
+            with mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(context.ToolError) as ctx:
                 self.call("send_email", to="ap@summit.example", subject="Re", body="We have received your payment.", reply_to_key="MAIL-0001", reason="x")
             sent.assert_not_called()
             self.assertIn("sent automatically after a payment is posted", str(ctx.exception))
 
     def test_a_document_covering_note_that_confirms_a_payment_is_blocked_too(self):
-        mcp_server._erp.invoices["INV-1042"]["outstanding"] = 0.0
-        with mock.patch.object(documents, "fetch") as fetch, mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(mcp_server.ToolError):
+        context._erp.invoices["INV-1042"]["outstanding"] = 0.0
+        with mock.patch.object(documents, "fetch") as fetch, mock.patch.object(mailbox, "send_email") as sent, self.assertRaises(context.ToolError):
             self.call("send_document", key="MAIL-0001", document="w9", body="Attached is our W-9. Your payment has been applied.", reason="x")
         fetch.assert_not_called()
         sent.assert_not_called()
@@ -348,10 +349,10 @@ class ToolServer(unittest.TestCase):
         (self.tmp / "hive" / "registry.json").write_text(json.dumps({"agents": {
             "ar-resolver-x1": {"name": "AR Resolver"}, "ar-resolver-old": {"name": "AR Resolver", "archived": True},
             "god": {"name": "Michael"}}}), encoding="utf-8")
-        with self.assertRaises(mcp_server.ToolError):
+        with self.assertRaises(context.ToolError):
             self.call("route_to_agent", key="MAIL-0001", agent="AR Resolver")  # not classified yet
         self.call("classify_email", key="MAIL-0001", label="document_request", summary="needs W-9", invoices=["INV-1042"])
-        with self.assertRaises(mcp_server.ToolError):
+        with self.assertRaises(context.ToolError):
             self.call("route_to_agent", key="MAIL-0001", agent="Michael")  # not an approved target
         out = self.call("route_to_agent", key="MAIL-0001", agent="AR Resolver", card_id="HAG-1")
         self.assertIn("routed to AR Resolver", out)
@@ -405,7 +406,7 @@ class ToolServer(unittest.TestCase):
         self.assertIn("Escalated", out)
 
     def test_invoice_copy_of_another_customers_invoice_is_blocked(self):
-        with mock.patch.object(documents, "fetch") as fetch, self.assertRaises(mcp_server.ToolError):
+        with mock.patch.object(documents, "fetch") as fetch, self.assertRaises(context.ToolError):
             self.call("send_document", key="MAIL-0001", document="invoice_copy", invoice="INV-1046", body="Attached.", reason="r")
         fetch.assert_not_called()
 
@@ -474,13 +475,13 @@ class ToolServer(unittest.TestCase):
     def test_read_attachment_reads_csv_and_refuses_unknown_names(self):
         self._email_with_files([("split.csv", b"invoice,amount\nINV-1043,4000\n", ("text", "csv"))])
         self.assertIn("INV-1043,4000", self.call("read_attachment", key="MAIL-0002", name="split.csv"))
-        with self.assertRaises(mcp_server.ToolError):
+        with self.assertRaises(context.ToolError):
             self.call("read_attachment", key="MAIL-0002", name="../MAIL-0001.json")
 
     def test_attachment_is_filed_on_the_senders_invoice(self):
         self._email_with_files([("advice.pdf", documents.make_pdf(["x"]), ("application", "pdf"))])
         uploads = []
-        mcp_server._erp.upload_file = lambda *a, **k: uploads.append((a, k)) or {"name": "F-1"}
+        context._erp.upload_file = lambda *a, **k: uploads.append((a, k)) or {"name": "F-1"}
         out = self.call("file_attachment", key="MAIL-0002", name="advice.pdf", invoice="INV-1042")
         self.assertIn("filed on INV-1042", out)
         (name, _, doctype, docname), kw = uploads[0]
@@ -488,16 +489,16 @@ class ToolServer(unittest.TestCase):
 
     def test_attachment_is_never_filed_on_another_customers_invoice(self):
         self._email_with_files([("advice.pdf", documents.make_pdf(["x"]), ("application", "pdf"))])
-        mcp_server._erp.upload_file = mock.Mock()
-        with self.assertRaises(mcp_server.ToolError):
+        context._erp.upload_file = mock.Mock()
+        with self.assertRaises(context.ToolError):
             self.call("file_attachment", key="MAIL-0002", name="advice.pdf", invoice="INV-1046")
-        mcp_server._erp.upload_file.assert_not_called()
+        context._erp.upload_file.assert_not_called()
 
     def _fake_file_store(self):
         uploads = []
-        mcp_server._erp.list = lambda doctype, filters=None, fields=None, **k: [
+        context._erp.list = lambda doctype, filters=None, fields=None, **k: [
             {"name": "F"} for (n, d, dt, dn), _ in uploads if ["attached_to_name", "=", dn] in (filters or []) and ["file_name", "=", n] in (filters or [])]
-        mcp_server._erp.upload_file = lambda *a, **k: uploads.append((a[:1] + a[1:2] + a[2:4], k)) or {"name": f"F-{len(uploads)}"}
+        context._erp.upload_file = lambda *a, **k: uploads.append((a[:1] + a[1:2] + a[2:4], k)) or {"name": f"F-{len(uploads)}"}
         return uploads
 
     def test_posted_payment_files_the_emails_remittance_on_the_paid_invoice(self):
@@ -523,8 +524,8 @@ class ToolServer(unittest.TestCase):
         self._email_with_files([("advice.pdf", documents.make_pdf(["x"]), ("application", "pdf"))])
         self._fake_file_store()
         def broken(*a, **k):
-            raise mcp_server.ErpError("upload -> HTTP 500")
-        mcp_server._erp.upload_file = broken
+            raise ErpError("upload -> HTTP 500")
+        context._erp.upload_file = broken
         with mock.patch.object(closure, "post_payment", return_value="ACC-PAY-0011"):
             out = self.call("propose_payment", bank_txn_id="BT-001", allocations=[{"invoice": "INV-1042", "amount": 22400}], reason="r", key="MAIL-0002")
         self.assertIn("posted as ACC-PAY-0011", out)
@@ -534,7 +535,7 @@ class ToolServer(unittest.TestCase):
         for role, folder in (("triage", "triage"), ("resolver", "resolver")):
             line = (Path(mcp_server.__file__).parents[1] / "agents" / folder / "launch-command.txt").read_text()
             allowed = line.split("--allowedTools=")[1].split()[0].split(",")
-            self.assertEqual(sorted(a.removeprefix("mcp__ar-tools__") for a in allowed), sorted(mcp_server.ROLES[role]), role)
+            self.assertEqual(sorted(a.removeprefix("mcp__ar-tools__") for a in allowed), sorted(registry.ROLES[role]), role)
 
     def test_close_card(self):
         self.call("close_card", card_id="HAG-1", status="done", result="Sent W-9")
@@ -542,9 +543,9 @@ class ToolServer(unittest.TestCase):
         self.assertEqual((card["status"], card["result"]), ("done", "Sent W-9"))
 
     def test_no_role_can_message_the_orchestrator(self):
-        self.assertNotIn("report_done", mcp_server.TOOLS)
-        for tools in mcp_server.ROLES.values():
-            self.assertTrue(set(tools) <= set(mcp_server.TOOLS))
+        self.assertNotIn("report_done", registry.TOOLS)
+        for tools in registry.ROLES.values():
+            self.assertTrue(set(tools) <= set(registry.TOOLS))
 
 
 if __name__ == "__main__":

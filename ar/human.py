@@ -30,32 +30,32 @@ class DecisionError(Exception):
 
 def _facts(action: dict) -> dict:
     """The same facts the tool server gathers for this action, fetched fresh."""
-    from . import mcp_server as s
+    from .tools import context as ctx, lookups, mail, send_document
 
     kind = action.get("type")
     if kind == "send_document":
-        return s.document_facts(action)
+        return send_document.document_facts(action)
     if kind == "payment_confirmation":
-        return s.confirmation_facts(action)
+        return mail.confirmation_facts(action)
     if kind == "send_email":
         source = mailbox.load(action.get("reply_to_key") or "") if action.get("reply_to_key") else None
-        return {"contacts": s.contacts_on_file(), "source_email": source,
-                "invoice_customers": s.invoice_customers(f"{action.get('subject', '')}\n{action.get('body', '')}", source)}
+        return {"contacts": lookups.contacts_on_file(), "source_email": source,
+                "invoice_customers": lookups.invoice_customers(f"{action.get('subject', '')}\n{action.get('body', '')}", source)}
     if kind == "apply_payment":
-        txn = next((r for r in s.bank_feed() if r["id"] == action.get("bank_txn_id")), None)
+        txn = next((r for r in lookups.bank_feed() if r["id"] == action.get("bank_txn_id")), None)
         invoices = {}
         for a in action.get("allocations") or []:
-            inv = s.erp().invoice(a["invoice"])
+            inv = ctx.erp().invoice(a["invoice"])
             if inv:
                 invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
         try:
-            limit = s.max_auto_payment()
-        except s.ToolError as exc:
+            limit = lookups.max_auto_payment()
+        except ctx.ToolError as exc:
             raise DecisionError(str(exc)) from None
         return {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
                 "invoices": invoices, "payer_customer": txn and txn["payer_customer"], "max_auto_payment": limit}
     if kind == "update_invoice":
-        inv = s.erp().invoice(action.get("invoice", ""))
+        inv = ctx.erp().invoice(action.get("invoice", ""))
         return {"invoices": {action["invoice"]: {"customer": inv["customer"], "outstanding": inv["outstanding"],
                                                  "status": inv["status"]}} if inv else {}}
     return {}
@@ -79,36 +79,37 @@ def _notify_payment_applied(action: dict, payment_entry: str, facts: dict) -> st
     """After a person-approved payment is posted: send the customer the same system confirmation as an
     automatic payment gets (ar.confirmation, checked by the policy), and update each invoice's blocker.
     Returns a short description of what happened."""
-    from . import mcp_server as s
+    from .tools import context as ctx, mail
 
     key = _email_key_for(action)
     record = mailbox.load(key) if key else None
     if not record:
         return "no customer email found to reply to"
-    told = s.send_payment_confirmation(key, facts["bank_txn"], action["allocations"], payment_entry, agent="dashboard")
+    told = mail.send_payment_confirmation(key, facts["bank_txn"], action["allocations"], payment_entry, agent="dashboard")
     for a in action["allocations"]:
-        inv = s.erp().invoice(a["invoice"])
+        inv = ctx.erp().invoice(a["invoice"])
         if not inv:
             continue
         blocker = "" if inv["outstanding"] < 0.005 else f"short pay approved by a person ({payment_entry}); {inv['outstanding']:,.2f} remaining"
         upd = {"type": "update_invoice", "invoice": a["invoice"], "fields": {"blocker": blocker}}
         if policy.check(upd, _facts(upd)).allowed:
-            closure.update_invoice(s.erp(), a["invoice"], {"blocker": blocker})
+            closure.update_invoice(ctx.erp(), a["invoice"], {"blocker": blocker})
     return told
 
 
 def _carry_out(action: dict, facts: dict) -> str:
-    from . import mcp_server as s
+    from .erp import ErpError
+    from .tools import attachments, context as ctx, mail, recall, send_document
 
     kind = action["type"]
     if kind == "apply_payment":
         customer = next(iter({v["customer"] for v in facts["invoices"].values()}))
-        pe = closure.post_payment(s.erp(), facts["bank_txn"], customer, action["allocations"])
+        pe = closure.post_payment(ctx.erp(), facts["bank_txn"], customer, action["allocations"])
         # The payment is posted and cannot be undone. From here on a failure must not reopen the item (a second
         # approval would be blocked as a reused bank line and the item could never close): note it in the outcome.
         done, key = [f"posted {pe}"], _email_key_for(action)
         try:
-            filed = s.file_email_attachments(key, [a["invoice"] for a in action["allocations"]], agent="dashboard")
+            filed = attachments.file_email_attachments(key, [a["invoice"] for a in action["allocations"]], agent="dashboard")
             if filed:
                 done.append(f"remittance {filed}")
         except Exception as exc:
@@ -119,7 +120,7 @@ def _carry_out(action: dict, facts: dict) -> str:
         except Exception as exc:
             events.log("approval_step_failed", step="confirm_and_update_invoices", payment_entry=pe, error=f"{type(exc).__name__}: {exc}")
             done.append(f"payment posted, but the follow-up failed and needs a person: {exc}")
-        learned = s.remember_payment(facts["bank_txn"], action["allocations"], customer, key, "dashboard")  # never raises
+        learned = recall.remember_payment(facts["bank_txn"], action["allocations"], customer, key, "dashboard")  # never raises
         if learned:
             done.append(f"memory {learned}")
         return "; ".join(done)
@@ -128,17 +129,17 @@ def _carry_out(action: dict, facts: dict) -> str:
         return f"sent to {sent['to']}"
     if kind == "send_document":
         try:
-            sent = s.send_document_now(action)
-        except s.ToolError as exc:
+            sent = send_document.send_document_now(action)
+        except ctx.ToolError as exc:
             raise DecisionError(str(exc)) from None
         return f"sent {sent['attachment']} to {sent['to']}"
     if kind == "update_invoice":
-        closure.update_invoice(s.erp(), action["invoice"], action["fields"])
+        closure.update_invoice(ctx.erp(), action["invoice"], action["fields"])
         return f"updated {action['invoice']}"
     if kind == "payment_confirmation":
         try:
-            sent = s.deliver_confirmation(action, agent="dashboard")
-        except (s.ToolError, mailbox.MailError, s.ErpError, confirmation.ConfirmationError) as exc:
+            sent = mail.deliver_confirmation(action, agent="dashboard")
+        except (ctx.ToolError, mailbox.MailError, ErpError, confirmation.ConfirmationError) as exc:
             raise DecisionError(str(exc)) from None
         return f"sent the payment confirmation to {sent['to']}"
     raise DecisionError(f"cannot carry out {kind!r}")
@@ -148,11 +149,11 @@ def _check_teach(teach: dict | None) -> dict | None:
     """Validate a lesson before anything is carried out, so a bad lesson never half-applies a decision."""
     if not teach:
         return None
-    from . import mcp_server as s
+    from .tools import context as ctx, recall
 
     try:
-        customer = s._known_customer(teach.get("customer"))
-    except s.ToolError as exc:
+        customer = recall.known_customer(teach.get("customer"))
+    except ctx.ToolError as exc:
         raise DecisionError(str(exc)) from None
     topic = str(teach.get("topic") or "")
     if topic not in memory.TOPICS:
