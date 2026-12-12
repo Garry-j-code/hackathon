@@ -45,7 +45,8 @@ def t_propose_payment(args: dict) -> str:
             invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
     facts = {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
              "invoices": invoices, "payer_customer": txn and txn["payer_customer"],
-             "source_email": mailbox.load(args["key"]) if args.get("key") else None, "max_auto_payment": lookups.max_auto_payment()}
+             "source_email": mailbox.load(args["key"]) if args.get("key") else None, "max_auto_payment": lookups.max_auto_payment(),
+             "max_auto_short": lookups.max_auto_short()}
     try:
         ctx.decide(action, facts, note=str(args.get("reason", "")))
     except Escalated as esc:

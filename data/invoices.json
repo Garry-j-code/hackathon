@@ -100,6 +100,15 @@
       "due_date": "2026-12-15",
       "po": "AP-321",
       "case": "Remittance advice: wire BT-007 has no invoice numbers in its memo; Atlas's emailed PDF splits it across INV-1051 and INV-1052"
+    },
+    {
+      "id": "INV-1053",
+      "customer": "Northwind Labs",
+      "amount": 5200.0,
+      "posting_date": "2026-11-24",
+      "due_date": "2026-12-24",
+      "po": "NWL-7741",
+      "case": "Dispute: Northwind says it received fewer units than billed; no payment, so reminders pause and a person reviews it"
     }
   ]
 }

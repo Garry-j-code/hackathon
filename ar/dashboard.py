@@ -2,8 +2,15 @@
 
   python -m ar.dashboard            then open http://127.0.0.1:8765
 
+Serves the web app in web/dist (build it with `npm run build` in web/; see web/README.md) and the JSON API it
+reads. Without a build it serves the original single page, which also stays at /classic. API:
+  GET  /api/state            timelines, scorecard, human queue, open invoices
+  GET  /api/email/<key>      one email: its text and its full timeline
+  GET  /api/memory           what the agents know, lessons to approve, conflicts to settle
+  POST /api/decide, /api/memory/decide
+
 Reads the events, emails and human_queue collections (see ar.store) and ERPNext's open invoices, and
-serves one page that refreshes every few seconds:
+the original page refreshes every few seconds:
   - a timeline per customer email, step by step, with every policy decision and its reasons
   - the human queue (escalations waiting for a person)
   - a scorecard
@@ -26,6 +33,11 @@ from .erp import Erp, ErpError
 
 HOST, PORT = "127.0.0.1", int(config.get("AR_DASHBOARD_PORT", "8765"))
 PAGE = Path(__file__).with_name("dashboard.html")
+WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml", ".json": "application/json", ".png": "image/png", ".ico": "image/x-icon",
+        ".woff2": "font/woff2", ".map": "application/json"}
+EMAIL_KEY = re.compile(r"^MAIL-\d+$")
 ACTIONS = {"send_email": "Send email", "send_document": "Send document", "file_attachment": "File attachment", "apply_payment": "Apply payment", "update_invoice": "Update invoice",
            "route_email": "Route email", "change_bank_details": "Change bank details", "payment_confirmation": "Send payment confirmation"}
 DOCUMENT_TITLES = {"w9": "W-9", "insurance_certificate": "insurance certificate", "invoice_copy": "invoice copy"}
@@ -247,6 +259,26 @@ def state() -> dict:
             "scorecard": scorecard(lines, events), "queue": queue, "invoices": invoices, "erp_error": erp_error}
 
 
+def email_state(key: str) -> dict | None:
+    """One email with its text and full timeline, or None if there is no such email."""
+    d = store.db()
+    if d is None or not EMAIL_KEY.match(key):
+        return None
+    try:
+        record = d.emails.find_one({"key": key}, {"_id": 0})
+        if record is None:
+            return None
+        events = list(d.events.find({}, {"_id": 0}).sort("ts", 1))
+        emails = {e["key"]: e for e in d.emails.find({}, {"_id": 0, "body": 0})}
+    except Exception:
+        return None
+    line = next((t for t in timelines(events, emails) if t["key"] == key), None)
+    base = line or {"key": key, "from": record.get("from"), "from_name": record.get("from_name"), "subject": record.get("subject"),
+                    "label": record.get("label"), "suspicious": bool(record.get("suspicious")), "status": "in progress",
+                    "start": record.get("date") or "", "seconds": 0, "steps": []}
+    return {**base, "body": record.get("body") or "", "date": record.get("date"), "invoices": record.get("invoices") or []}
+
+
 def memory_state() -> dict:
     """Everything the Memory panel shows, from the ledger (fast even when Cognee is slow)."""
     try:
@@ -295,14 +327,33 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
-        elif self.path == "/api/state":
-            self._send(200, json.dumps(state(), ensure_ascii=False, default=str).encode("utf-8"), "application/json")
-        elif self.path == "/api/memory":
-            self._send(200, json.dumps(memory_state(), ensure_ascii=False, default=str).encode("utf-8"), "application/json")
+    def _static(self, path: str) -> bool:
+        """Serve the built web app: a file under web/dist, else index.html so the app's own routes work on reload."""
+        root = WEB_DIST.resolve()
+        if not (root / "index.html").is_file():
+            return False
+        target = (root / path.lstrip("/")).resolve()
+        if path != "/" and target.is_file() and root in target.parents:
+            self._send(200, target.read_bytes(), MIME.get(target.suffix, "application/octet-stream"))
+        elif "." in path.rsplit("/", 1)[-1]:
+            self._send(404, b"not found", "text/plain")  # a missing asset is a 404, not the app
         else:
+            self._send(200, (root / "index.html").read_bytes(), MIME[".html"])
+        return True
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/classic" or (path in ("/", "/index.html") and not (WEB_DIST / "index.html").is_file()):
+            self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        elif path == "/api/state":
+            self._send(200, json.dumps(state(), ensure_ascii=False, default=str).encode("utf-8"), "application/json")
+        elif path == "/api/memory":
+            self._send(200, json.dumps(memory_state(), ensure_ascii=False, default=str).encode("utf-8"), "application/json")
+        elif path.startswith("/api/email/"):
+            found = email_state(path.rsplit("/", 1)[-1])
+            self._send(200 if found else 404, json.dumps(found or {"error": "no such email"}, ensure_ascii=False, default=str).encode("utf-8"),
+                       "application/json")
+        elif path.startswith("/api/") or not self._static(path):
             self._send(404, b"not found", "text/plain")
 
     def _local_request(self) -> bool:

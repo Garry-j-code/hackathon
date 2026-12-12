@@ -318,6 +318,43 @@ def pay_large(amount, limit=25000.0, applied_to=None, payer_customer="Summit Che
     return check({"type": "apply_payment", "bank_txn_id": "BT-077", "allocations": [{"invoice": "INV-BIG", "amount": amount}]}, facts)
 
 
+def pay_short(paid, outstanding=14250.00, slack=None):
+    """One bank line paying one open invoice for less than it is owed: only the short-pay limit can object."""
+    txn = {"id": "BT-003", "amount": paid, "payer": "HARBOR FREIGHT LOG", "applied_to": None}
+    facts = {"bank_txn": txn, "payer_customer": "Harbor Freight Logistics",
+             "invoices": {"INV-1046": {"customer": "Harbor Freight Logistics", "outstanding": outstanding, "status": "open"}}}
+    if slack is not None:
+        facts["max_auto_short"] = slack
+    return check({"type": "apply_payment", "bank_txn_id": "BT-003", "allocations": [{"invoice": "INV-1046", "amount": paid}]}, facts)
+
+
+class ShortPayLimit(unittest.TestCase):
+    """A short pay posts on its own only when the invoice is left short by no more than AR_MAX_AUTO_SHORT."""
+
+    def test_without_the_setting_every_short_pay_waits_for_a_person(self):
+        self.assertEqual(pay_short(14100.00).verdict, ESCALATE)
+        self.assertEqual(pay_short(14100.00, slack=0).verdict, ESCALATE)
+
+    def test_a_deduction_within_the_limit_posts(self):
+        self.assertEqual(pay_short(14100.00, slack=500).verdict, ALLOW)
+
+    def test_exactly_at_the_limit_posts(self):
+        self.assertEqual(pay_short(13750.00, slack=500).verdict, ALLOW)
+
+    def test_above_the_limit_is_escalated_and_says_why(self):
+        d = pay_short(13749.99, slack=500)
+        self.assertEqual(d.verdict, ESCALATE)
+        self.assertIn("above the 500.00", d.reasons[0])
+
+    def test_the_limit_never_overrides_a_block(self):
+        d = pay_short(14100.00, slack=500)
+        bad = check({"type": "apply_payment", "bank_txn_id": "BT-003", "allocations": [{"invoice": "INV-1046", "amount": 14100.00}]},
+                    {"bank_txn": {"id": "BT-003", "amount": 14100.00, "payer": "X", "applied_to": "PAY-1"}, "payer_customer": "Harbor Freight Logistics",
+                     "invoices": {"INV-1046": {"customer": "Harbor Freight Logistics", "outstanding": 14250.00, "status": "open"}}, "max_auto_short": 500})
+        self.assertEqual(d.verdict, ALLOW)
+        self.assertEqual(bad.verdict, BLOCK)
+
+
 class PaymentLimit(unittest.TestCase):
     """A bank line above AR_MAX_AUTO_PAYMENT waits for a person."""
 

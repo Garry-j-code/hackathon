@@ -26,7 +26,7 @@ from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 from pathlib import Path
 
-from . import config, events
+from . import config, emailtemplate, events
 
 MAILBOX = config.ROOT / "data" / "mailbox"
 MAX_BODY_CHARS = 6000
@@ -367,11 +367,12 @@ MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 
 
 def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None,
-               attachment: tuple[str, bytes] | None = None, html: str | None = None) -> dict:
+               attachment: tuple[str, bytes] | None = None, html: str | None = None, template: bool = True) -> dict:
     """Send one email. Only the MCP server calls this, and only after ar.policy allowed the send.
     With reply_to_key it threads under that saved email. attachment = (file name, PDF bytes), at most one.
-    With html the email carries that HTML as an alternative to the plain-text body; only the plain text is
-    kept on the saved email's replies."""
+    With html the email carries that HTML as an alternative to the plain-text body. Without it the body goes out
+    inside the default template (ar.emailtemplate), unless template=False. Only the body as given is kept on the
+    saved email's replies, never the template's fixed text."""
     recipient = parseaddr(to or "")[1].lower()
     if not ADDRESS.match(recipient):
         raise MailError(f"{to!r} is not an email address")
@@ -394,7 +395,10 @@ def send_email(to: str, subject: str, body: str, reply_to_key: str | None = None
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1])
     if original and original.get("message_id"):
         msg["In-Reply-To"] = msg["References"] = original["message_id"]
-    msg.set_content(body)
+    text = body
+    if html is None and template:
+        text, html = emailtemplate.wrap(body)
+    msg.set_content(text)
     if html:
         msg.add_alternative(html, subtype="html")
     if attachment:

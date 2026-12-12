@@ -81,6 +81,9 @@ class Erp:
     def update(self, doctype: str, name: str, fields: dict) -> dict:
         return self._request("PUT", f"/api/resource/{urllib.parse.quote(doctype)}/{urllib.parse.quote(name)}", body=fields)
 
+    def delete(self, doctype: str, name: str) -> None:
+        self._request("DELETE", f"/api/resource/{urllib.parse.quote(doctype)}/{urllib.parse.quote(name)}")
+
     def call(self, method: str, **kwargs):
         return self._request("POST", f"/api/method/{method}", body=kwargs)
 

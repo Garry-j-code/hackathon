@@ -34,6 +34,19 @@ def max_auto_payment() -> float:
     return limit
 
 
+def max_auto_short() -> float:
+    """AR_MAX_AUTO_SHORT: the most an invoice may be left short by a payment that still posts without a person
+    (default 0: every short pay waits for one). The policy gets it as a fact."""
+    raw = (config.get("AR_MAX_AUTO_SHORT") or "0").strip()
+    try:
+        limit = float(raw)
+    except ValueError:
+        limit = float("nan")
+    if not math.isfinite(limit) or limit < 0:
+        raise ToolError(f"AR_MAX_AUTO_SHORT must be a number of zero or more (got {raw!r}); fix it in .env")
+    return limit
+
+
 def payer_customer(payer: str) -> str | None:
     name = (payer or "").strip().upper()
     for c in ctx.erp().customers():
