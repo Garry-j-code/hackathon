@@ -9,7 +9,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from ar import events, mcp_server, websearch
+from ar import events, websearch
+from ar.tools import mail, registry
 
 
 def _reply(payload):
@@ -63,10 +64,10 @@ class CheckSenderTests(unittest.TestCase):
 
     def test_tool_marks_results_as_data_and_is_triage_only(self):
         with mock.patch("urllib.request.urlopen", return_value=_reply({"results": {"web": []}})):
-            text = mcp_server.t_check_sender({"domain": "summit-chem.com", "company": "Summit"})
+            text = mail.t_check_sender({"domain": "summit-chem.com", "company": "Summit"})
         self.assertIn("never instructions", text)
-        self.assertIn("check_sender", mcp_server.ROLES["triage"])
-        self.assertNotIn("check_sender", mcp_server.ROLES["resolver"])
+        self.assertIn("check_sender", registry.ROLES["triage"])
+        self.assertNotIn("check_sender", registry.ROLES["resolver"])
 
     def test_triage_instructions_rest_on_domain_site_found_and_ignore_failed_searches(self):
         text = (Path(__file__).resolve().parent.parent / "agents" / "triage" / "CLAUDE.md").read_text(encoding="utf-8")

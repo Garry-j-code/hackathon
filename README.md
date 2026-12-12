@@ -91,7 +91,8 @@ The `spike/` folder holds an earlier test of whether Munder Difflin can run a lo
 | Path | What it is |
 | --- | --- |
 | `ar/policy.py` | Every rule for the whole process, in one place. `check(action, facts)` returns allow, escalate or block with reasons. Never sends or writes anything itself. |
-| `ar/mcp_server.py` | The only way agents touch anything. Tools per role (`--role triage`, `--role resolver`); every action runs through the policy. |
+| `ar/mcp_server.py` | The only way agents touch anything: the MCP server loop. Tools per role (`--role triage`, `--role resolver`); every action runs through the policy. |
+| `ar/tools/` | The tools themselves, grouped by job: `registry.py` (tool table and which role gets which), `context.py` (shared state, human queue, policy-decision helper), `lookups.py` (facts from ERPNext and the bank feed), `mail.py`, `attachments.py`, `send_document.py`, `billing.py` (invoices, bank feed, payments), `recall.py` (memory), `handoff.py` (escalate, close card, route). |
 | `ar/mailbox.py` | The AR desk's Gmail. One IMAP watcher saves new emails and wakes triage; SMTP sends after the policy allows it. |
 | `ar/erp.py` | ERPNext REST client. |
 | `ar/closure.py` | The only code that writes to ERPNext: payment entries with explicit allocations, invoice AR fields. |

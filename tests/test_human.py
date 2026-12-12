@@ -84,7 +84,8 @@ class Decisions(unittest.TestCase):
 
     def _approve_payment_with(self, send_verdict, update_fails=None):
         """Approve HQ-2 with closure, ERPNext and the mailbox faked; the send policy verdict is chosen."""
-        from ar import closure, mailbox, mcp_server
+        from ar import closure, mailbox
+        from ar.tools import context
 
         class FakeErp:
             def invoice(self, inv):
@@ -114,8 +115,8 @@ class Decisions(unittest.TestCase):
 
         facts = {"bank_txn": txn, "invoices": {"INV-1046": {"customer": "Harbor Freight Logistics", "outstanding": 14250.0, "status": "Unpaid"}}}
         with mock.patch.object(human, "_facts", return_value=facts), mock.patch.object(policy, "check", side_effect=check), \
-             mock.patch.object(mcp_server, "erp", return_value=FakeErp()), \
-             mock.patch.object(mcp_server, "HUMAN_QUEUE", self.tmp / "human_queue.jsonl"), mock.patch.object(store, "put_escalation"), \
+             mock.patch.object(context, "erp", return_value=FakeErp()), \
+             mock.patch.object(context, "HUMAN_QUEUE", self.tmp / "human_queue.jsonl"), mock.patch.object(store, "put_escalation"), \
              mock.patch.object(closure, "post_payment", return_value="ACC-PAY-9"), \
              mock.patch.object(closure, "update_invoice", side_effect=update_fails) as update, \
              mock.patch.object(human, "_email_key_for", return_value="MAIL-0019"), \
@@ -165,35 +166,35 @@ class Decisions(unittest.TestCase):
         self.assertIn("posted ACC-PAY-9; confirmation held for a person as HQ-", out["outcome"])
 
     def test_a_held_confirmation_is_sent_when_a_person_approves_it(self):
-        from ar import mcp_server
+        from ar.tools import mail
         self.db.human_queue.docs["HQ-5"] = {"id": "HQ-5", "status": "open", "ts": "2026-12-05T03:14:26+00:00", "reasons": ["not a contact"],
                                             "action": {"type": "payment_confirmation", "to": "ap@harbor.example", "key": "MAIL-0019",
                                                        "bank_txn_id": "BT-003", "payment_entry": "ACC-PAY-9",
                                                        "allocations": [{"invoice": "INV-1046", "amount": 14100}]}}
         with mock.patch.object(human, "_facts", return_value={}), \
              mock.patch.object(policy, "check", return_value=policy.Decision(policy.ESCALATE, ["not a contact"])), \
-             mock.patch.object(mcp_server, "deliver_confirmation", return_value={"to": "ap@harbor.example"}) as deliver:
+             mock.patch.object(mail, "deliver_confirmation", return_value={"to": "ap@harbor.example"}) as deliver:
             out = human.decide("HQ-5", "approve", "Confirmed the contact by phone")
         deliver.assert_called_once()
         self.assertEqual((out["status"], out["outcome"]), ("approved", "sent the payment confirmation to ap@harbor.example"))
 
     def test_approved_document_is_sent_after_a_fresh_policy_check(self):
-        from ar import mcp_server
+        from ar.tools import send_document
         self.db.human_queue.docs["HQ-3"] = {"id": "HQ-3", "status": "open", "ts": "2026-12-05T03:14:26+00:00", "reasons": ["not a contact"],
                                             "action": {"type": "send_document", "document": "w9", "to": "new@summit.example",
                                                        "subject": "Re: W-9", "body": "Attached.", "reply_to_key": "MAIL-0001"}}
         with mock.patch.object(human, "_facts", return_value={}), \
              mock.patch.object(policy, "check", return_value=policy.Decision(policy.ESCALATE, ["not a contact"])), \
-             mock.patch.object(mcp_server, "send_document_now", return_value={"to": "new@summit.example", "attachment": "northstar-w9-demo.pdf"}) as send:
+             mock.patch.object(send_document, "send_document_now", return_value={"to": "new@summit.example", "attachment": "northstar-w9-demo.pdf"}) as send:
             out = human.decide("HQ-3", "approve", "Confirmed by phone with Summit's controller")
         send.assert_called_once()
         self.assertEqual((out["status"], out["outcome"]), ("approved", "sent northstar-w9-demo.pdf to new@summit.example"))
 
     def test_approving_a_held_email_that_answers_no_saved_email_is_blocked(self):
-        from ar import mcp_server
+        from ar.tools import lookups
         self.db.human_queue.docs["HQ-4"] = {"id": "HQ-4", "status": "open", "ts": "2026-12-05T03:14:26+00:00", "reasons": ["held"],
                                             "action": {"type": "send_email", "to": "ap@summit.example", "subject": "Hello", "body": "Hello."}}
-        with mock.patch.object(mcp_server, "contacts_on_file", return_value={"ap@summit.example": "Summit Chemical"}), \
+        with mock.patch.object(lookups, "contacts_on_file", return_value={"ap@summit.example": "Summit Chemical"}), \
              mock.patch.object(human, "_carry_out") as carry, self.assertRaises(human.DecisionError) as ctx:
             human.decide("HQ-4", "approve", "Looks fine")
         carry.assert_not_called()
@@ -216,16 +217,16 @@ class Decisions(unittest.TestCase):
         self.assertEqual((out["status"], out["outcome"]), ("approved", "posted ACC-PAY-7"))
 
     def test_the_facts_for_a_payment_include_the_limit(self):
-        from ar import mcp_server
+        from ar.tools import context, lookups
         txn = {"id": "BT-001", "amount": 22400.0, "applied_to": [], "payer_customer": "Summit Chemical"}
         inv = {"id": "INV-1042", "customer": "Summit Chemical", "amount": 22400.0, "outstanding": 22400.0, "status": "Overdue"}
         action = {"type": "apply_payment", "bank_txn_id": "BT-001", "allocations": [{"invoice": "INV-1042", "amount": 22400.0}]}
         erp = mock.Mock(invoice=mock.Mock(return_value=inv))
-        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "12345"}), mock.patch.object(mcp_server, "bank_feed", return_value=[txn]), \
-             mock.patch.object(mcp_server, "erp", return_value=erp):
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "12345"}), mock.patch.object(lookups, "bank_feed", return_value=[txn]), \
+             mock.patch.object(context, "erp", return_value=erp):
             self.assertEqual(human._facts(action)["max_auto_payment"], 12345.0)
-        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "lots"}), mock.patch.object(mcp_server, "bank_feed", return_value=[txn]), \
-             mock.patch.object(mcp_server, "erp", return_value=erp), self.assertRaises(human.DecisionError):
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_PAYMENT": "lots"}), mock.patch.object(lookups, "bank_feed", return_value=[txn]), \
+             mock.patch.object(context, "erp", return_value=erp), self.assertRaises(human.DecisionError):
             human._facts(action)
 
     def test_rejected_action_is_not_carried_out(self):
