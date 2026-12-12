@@ -28,6 +28,8 @@ Facts (dict), each optional; a rule that needs a missing fact escalates rather t
   invoice_customers {invoice_id: customer} for every invoice an outgoing email concerns
   document_invoice {id, customer} of the invoice an invoice copy is of, or None if it does not exist
   max_auto_payment the largest bank line posted without a person (AR_MAX_AUTO_PAYMENT); no fact means no limit check
+  max_auto_short   the largest amount an invoice may be left short by a payment that still posts without a person
+                   (AR_MAX_AUTO_SHORT); no fact or 0 means every short pay waits for a person
   posted           the Payment Entry as read back from ERPNext: {name, docstatus, party, references [{reference_name, allocated_amount}]}
 """
 
@@ -335,10 +337,13 @@ def _apply_payment(action: dict, facts: dict) -> list[tuple[str, str]]:
     if abs(total - amount) > CENT:
         findings.append((ESCALATE, f"allocations total {total:.2f} but the transaction is {amount:.2f}"))
     else:
-        short = [a["invoice"] for a in allocations if a.get("invoice") in invoices
-                 and float(a.get("amount") or 0) + CENT < float(invoices[a["invoice"]].get("outstanding", 0))]
-        if short:
-            findings.append((ESCALATE, f"short pay: {', '.join(short)} would stay partly open"))
+        slack = float(facts.get("max_auto_short") or 0)
+        short = [(a["invoice"], float(invoices[a["invoice"]].get("outstanding", 0)) - float(a.get("amount") or 0)) for a in allocations
+                 if a.get("invoice") in invoices and float(a.get("amount") or 0) + CENT < float(invoices[a["invoice"]].get("outstanding", 0))]
+        over = [f"{inv} by {gap:,.2f}" for inv, gap in short if gap - slack > CENT]
+        if over:
+            findings.append((ESCALATE, f"short pay: {', '.join(over)} would stay partly open"
+                             + (f" (above the {slack:,.2f} allowed for automatic posting)" if slack else "")))
     return findings
 
 

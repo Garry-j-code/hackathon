@@ -318,8 +318,18 @@ class ToolServer(unittest.TestCase):
             self.call("propose_payment", bank_txn_id="BT-002", allocations=allocs, reason="one wire")
         self.assertEqual(post.call_args.args[3], allocs)
 
+    def test_short_pay_within_the_limit_is_posted(self):
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_SHORT": "500"}), mock.patch.object(closure, "post_payment", return_value="ACC-PAY-0003") as post:
+            self.call("propose_payment", bank_txn_id="BT-003", allocations=[{"invoice": "INV-1046", "amount": 14100}], reason="short")
+        post.assert_called_once()
+
+    def test_a_bad_short_pay_limit_is_refused(self):
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_SHORT": "lots"}), self.assertRaises(context.ToolError) as ctx:
+            lookups.max_auto_short()
+        self.assertIn("AR_MAX_AUTO_SHORT", str(ctx.exception))
+
     def test_short_pay_is_escalated_not_posted(self):
-        with mock.patch.object(closure, "post_payment") as post:
+        with mock.patch.dict("os.environ", {"AR_MAX_AUTO_SHORT": "0"}), mock.patch.object(closure, "post_payment") as post:
             out = self.call("propose_payment", bank_txn_id="BT-003", allocations=[{"invoice": "INV-1046", "amount": 14100}], reason="short")
         post.assert_not_called()
         self.assertIn("Escalated", out)
@@ -376,7 +386,7 @@ class ToolServer(unittest.TestCase):
             mailbox.send_email("ap@summit.example", "Your W-9 (tidied subject)", "Attached is our W-9.", reply_to_key="MAIL-0001")
         self.assertEqual(sent["msg"]["Subject"], "Re: W-9 needed for INV-1042")  # thread's subject, not the caller's
         self.assertEqual(sent["msg"]["In-Reply-To"], "<m1@summit.example>")
-        self.assertEqual(sent["msg"].get_content().strip(), "Attached is our W-9.")
+        self.assertIn("Attached is our W-9.", sent["msg"].get_body(("plain",)).get_content())
 
     def test_email_about_another_customers_invoice_is_escalated(self):
         with mock.patch.object(mailbox, "send_email") as sent:
@@ -434,7 +444,7 @@ class ToolServer(unittest.TestCase):
                 mailbox.send_email("ap@summit.example", "x", "body", attachment=bad)
 
     def test_demo_pdf_is_a_valid_pdf_marked_as_demo(self):
-        pdf = documents.make_pdf(documents.DEMO_FILES["w9"])
+        pdf = documents.make_pdf(["Sample", "DEMO COPY - sample data, not a real document."])
         self.assertTrue(pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF"))
         self.assertIn(b"DEMO COPY", pdf)
         xref = int(pdf.rsplit(b"startxref", 1)[1].split()[0])

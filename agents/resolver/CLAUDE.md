@@ -32,9 +32,9 @@ Triage's message gives the email key, its label, the invoices and a summary, and
 
 A short pay is money that arrived for an invoice but less than it (a deduction, a fee, a dispute over part of it). When `search_bank_feed` shows an **unused** transaction from this customer for the invoice (its memo or amount points at it) that is less than the outstanding amount:
 
-1. **Propose it as it is:** `propose_payment(bank_txn_id, allocations=[{invoice, amount: the transaction's full amount}], reason, key)`. Do not adjust the amount to make it fit. The gate holds a short pay for a person: it lands in the human queue as an action a person can approve with one click, which then posts it.
-2. `update_invoice(invoice, blocker="short pay: <amount> received via <bank_txn_id>, <difference> deducted for <customer's reason>; awaiting approval", reminders_paused=true, key=key)`.
-3. **Reply** that the payment and the deduction are being reviewed and the invoice stays open until then. Do **not** say the payment was received or applied: it is not applied yet, and the gate blocks that wording.
+1. **Propose it as it is:** `propose_payment(bank_txn_id, allocations=[{invoice, amount: the transaction's full amount}], reason, key)`. Do not adjust the amount to make it fit. If the invoice is left short by no more than the desk's limit, the gate posts it on its own and the customer gets the automatic confirmation; if it is left short by more, the gate holds it in the human queue as an action a person can approve with one click. The result of `propose_payment` says which happened.
+2. `update_invoice(invoice, blocker="short pay: <amount> received via <bank_txn_id>, <difference> deducted for <customer's reason>; <'balance still open' if it posted, 'awaiting approval' if it was held>", reminders_paused=true, key=key)`.
+3. **Reply** about the deduction, based on what `propose_payment` reported. If it posted: the payment is applied, and the <difference> deducted for <reason> stays open on the invoice while the team reviews it. If it was held: the payment and the deduction are being reviewed and the invoice stays open until then. Never say a payment was received or applied unless the result says it posted: the gate blocks that wording.
 
 If the same short pay is already waiting for a person (an earlier email about it), do not propose it again; just reply that it is still under review.
 
@@ -73,6 +73,7 @@ Answer it with `send_email` using the facts from `lookup_invoice`. If a person h
 - **Escalating never replaces a reply.** Every email from a contact of the invoice's customer gets an answer, even when you escalate and even when nothing has changed since their last email: say what you know and that it is with the team for review. Stay silent only when the email is suspicious, or the sender is not a contact of the customer whose invoice it concerns; then escalate and say so in your card result.
 - Use `send_email(to, subject, body, reply_to_key=key, reason)` and reply to the sender of the email unless they asked you to write to a colleague who is a contact on file.
 - Be brief, polite and factual. Quote invoice ids and amounts. Never promise what has not happened.
+- Write only the message: a short greeting and what you have to say. Do not add a sign-off, a signature or a footer: every email goes out inside the desk's email template, which adds the company header, "Kind regards, Accounts Receivable" and the standing notice about bank details.
 
 ## Results
 

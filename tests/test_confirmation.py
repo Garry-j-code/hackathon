@@ -129,8 +129,16 @@ class HtmlSending(unittest.TestCase):
         self.assertIn("Rich words.", msg.get_body(("html",)).get_content())
         self.assertEqual(mailbox.load("MAIL-0001")["replies"][-1]["body"], "Plain words.")
 
-    def test_without_html_the_email_is_plain_text_only(self):
+    def test_without_html_the_body_goes_out_inside_the_default_template(self):
         mailbox.send_email("ap@summit.example", "x", "Plain words.", reply_to_key="MAIL-0001")
+        msg = FakeSMTP.sent[0]
+        self.assertEqual([p.get_content_type() for p in msg.iter_parts()], ["text/plain", "text/html"])
+        self.assertIn("Plain words.", msg.get_body(("html",)).get_content())
+        self.assertIn("Kind regards,", msg.get_body(("plain",)).get_content())
+        self.assertEqual(mailbox.load("MAIL-0001")["replies"][-1]["body"], "Plain words.")  # the template's text is not saved
+
+    def test_template_can_be_switched_off_for_one_email(self):
+        mailbox.send_email("ap@summit.example", "x", "Plain words.", reply_to_key="MAIL-0001", template=False)
         self.assertFalse(FakeSMTP.sent[0].is_multipart())
 
     def test_an_attachment_is_added_after_the_html(self):

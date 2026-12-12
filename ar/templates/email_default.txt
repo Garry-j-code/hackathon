@@ -1,0 +1,9 @@
+{{body}}
+
+Kind regards,
+{{department}}
+{{company}}
+
+--
+This message was sent by our accounts receivable desk. We will never ask you to change bank details by email.
+If you receive such a request, please call us before acting on it.

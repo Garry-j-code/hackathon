@@ -49,11 +49,11 @@ def _facts(action: dict) -> dict:
             if inv:
                 invoices[a["invoice"]] = {"customer": inv["customer"], "outstanding": inv["outstanding"], "status": inv["status"]}
         try:
-            limit = lookups.max_auto_payment()
+            limit, short = lookups.max_auto_payment(), lookups.max_auto_short()
         except ctx.ToolError as exc:
             raise DecisionError(str(exc)) from None
         return {"bank_txn": txn and {**txn, "applied_to": ", ".join(txn["applied_to"]) if txn["applied_to"] else None},
-                "invoices": invoices, "payer_customer": txn and txn["payer_customer"], "max_auto_payment": limit}
+                "invoices": invoices, "payer_customer": txn and txn["payer_customer"], "max_auto_payment": limit, "max_auto_short": short}
     if kind == "update_invoice":
         inv = ctx.erp().invoice(action.get("invoice", ""))
         return {"invoices": {action["invoice"]: {"customer": inv["customer"], "outstanding": inv["outstanding"],
